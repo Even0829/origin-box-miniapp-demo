@@ -50,7 +50,7 @@ function createSeed(stamp, elderExamples) {
   ].map(device => careHistory[device.id] ? {...device, careHistory: careHistory[device.id]} : device);
 }
 
-export function createDeviceStore({ elderExamples = false, seedMode = 'normal', initialDevices = null, offline = false, getRooms = () => DEFAULT_ROOMS, onChange, onRecord, onReceipt } = {}) {
+export function createDeviceStore({ elderExamples = false, seedMode = 'normal', initialDevices = null, initialRemovedNative = [], offline = false, getRooms = () => DEFAULT_ROOMS, onChange, onRecord, onReceipt } = {}) {
   const seededAt = previewNow();
   const sourceDevices = initialDevices || createSeed(seededAt, elderExamples);
   const originalSeed = device => !initialDevices || device.externalId === `cn:seed:${device.id}`;
@@ -88,6 +88,10 @@ export function createDeviceStore({ elderExamples = false, seedMode = 'normal', 
   const listeners = new Set();
   const requestTimers = new Map();
   const history = new Map();
+  const removedRevisions = new Map();
+  const removedNative = new Map((Array.isArray(initialRemovedNative) ? initialRemovedNative : [])
+    .filter(device => device?.providerId === 'int' && device.externalId && device.id)
+    .map(device => [device.externalId, structuredClone(device)]));
   let previewStarted = false;
   let previewTimer = null;
   let completionTimer = null;
@@ -164,9 +168,9 @@ export function createDeviceStore({ elderExamples = false, seedMode = 'normal', 
     return `${primary.label} ${primary.text}`;
   }
 
-  function emit(type, changedDevices = [], changedRooms = []) {
+  function emit(type, changedDevices = [], changedRooms = [], details = {}) {
     if (disposed) return;
-    const change = { type, deviceIds: [...new Set(changedDevices)], roomIds: [...new Set(changedRooms.filter((id) => id !== null))], summary: summary(), at: previewNow() };
+    const change = { type, deviceIds: [...new Set(changedDevices)], roomIds: [...new Set(changedRooms.filter((id) => id !== null))], summary: summary(), at: previewNow(), ...details };
     onChange?.(clone(change));
     for (const listener of listeners) listener(clone(change));
   }
@@ -509,7 +513,11 @@ export function createDeviceStore({ elderExamples = false, seedMode = 'normal', 
     const oldRooms = chosen.map((device) => device.roomId);
     const changed = chosen.filter((device) => device.roomId !== roomId);
     if (execution && changed.some((device) => execution.devices.some((item) => item.id === device.id))) stopExecution();
-    changed.forEach((device) => { device.roomId = roomId; if (device.providerId === 'int') device.roomSource = 'user'; });
+    changed.forEach((device) => {
+      device.roomId = roomId;
+      device.controlRevision = (device.controlRevision || 0) + 1;
+      if (device.providerId === 'int') device.roomSource = 'user';
+    });
     if (changed.length) emit('devices-assigned', changed.map((device) => device.id), [...oldRooms, roomId]);
     return { ok: true, code: 'assigned', message: roomId === null ? '设备位置已清除' : `已移至${roomName(roomId)}`, deviceIds: chosen.map((device) => device.id), roomId, devices: chosen.map(snapshot) };
   }
@@ -529,12 +537,55 @@ export function createDeviceStore({ elderExamples = false, seedMode = 'normal', 
     return patch(id, { name: value });
   }
 
+  function removeDevice(id) {
+    const index = devices.findIndex(device => device.id === id);
+    if (disposed || index < 0) return { ok: false, message: '设备已移出，请返回设备列表查看' };
+    const [device] = devices.splice(index, 1);
+    device.controlRevision = (device.controlRevision || 0) + 1;
+    removedRevisions.set(id, device.controlRevision);
+    if (execution?.devices.some(item => item.id === id)) stopExecution();
+    const request = requestTimers.get(id);
+    if (request) {
+      clearTimeout(request.timer);
+      requestTimers.delete(id);
+      device.pending = null;
+      request.resolve(result(false, 'cancelled', '设备已移出，本次操作已取消', null, { deviceId: id, requestId: request.requestId }));
+    }
+    if (device.providerId === 'int' && device.externalId) {
+      const removed = clone(device);
+      removed.roomId = null;
+      removed.roomSource = null;
+      if (removed.health?.reminder) removed.health.reminder.enabled = false;
+      removedNative.set(removed.externalId, removed);
+    }
+    addHistory(device, { title: '设备已移出家庭', detail: '设备与当前家庭的关联已解除', source: '用户' });
+    emit('device-removed', [id], [device.roomId], { deviceName: device.name });
+    return { ok: true, message: '已移出家庭', deviceName: device.name };
+  }
+
+  function rejoinNativeDevice(externalId) {
+    const removed = removedNative.get(externalId);
+    if (!removed || disposed || devices.some(device => device.id === removed.id || device.providerId === 'int' && device.externalId === externalId)) {
+      return result(false, 'unavailable', '设备已变化，请重新查看');
+    }
+    const device = clone(removed);
+    removedNative.delete(externalId);
+    removedRevisions.delete(device.id);
+    devices.push(device);
+    addHistory(device, { title: '设备已重新加入家庭', detail: '可重新设置设备所在空间', source: '用户' });
+    emit('devices-added', [device.id]);
+    return result(true, 'added', '设备已重新加入家庭', device);
+  }
+
   // 接入是设备注册，不会发送控制指令；稳定来源标识用于重复接入去重。
   function addDevices(items) {
     if (disposed) return { ok: false, message: '设备连接已关闭', added: [], skipped: [] };
     if (!Array.isArray(items) || !items.length) return { ok: false, message: '请选择设备', added: [], skipped: [] };
     if (items.some((item) => !item?.id || !item.externalId || !['int', 'xiaomi', 'tuya'].includes(item.providerId) || !hasRoom(item.roomId) || !String(item.name || '').trim())) {
       return { ok: false, message: '设备或空间信息已变化，请重新确认', added: [], skipped: [] };
+    }
+    if (items.some(item => item.providerId === 'int' && removedNative.has(item.externalId))) {
+      return { ok: false, message: '该设备曾移出家庭，请选择重新加入', added: [], skipped: [] };
     }
     const added = [], skipped = [];
     for (const item of items) {
@@ -550,7 +601,12 @@ export function createDeviceStore({ elderExamples = false, seedMode = 'normal', 
         capabilities: clone(item.capabilities || []), partial: item.partial || '',
         permissions: { read: item.permissions?.read !== false, control: item.permissions?.control === true },
         updatedAt: item.updatedAt || (item.online !== false ? previewNow() : null),
+        controlRevision: removedRevisions.get(item.id) || 0,
       };
+      if (item.health) {
+        device.health = clone(item.health);
+        if (removedRevisions.has(item.id) && device.health.reminder) device.health.reminder.enabled = false;
+      }
       device.readings = device.readings.map((reading) => ({ ...reading, updatedAt: reading.updatedAt || device.updatedAt }));
       if (device.providerId === 'int') device.roomSource = device.roomId ? item.roomSource === 'automatic' ? 'automatic' : 'user' : null;
       if (typeof item.power === 'boolean' && device.permissions.control) device.power = item.power;
@@ -559,6 +615,7 @@ export function createDeviceStore({ elderExamples = false, seedMode = 'normal', 
       for (const key of ['colorTemperature', 'colorTemperatureMin', 'colorTemperatureMax', 'targetTemperature', 'targetTemperatureMin', 'targetTemperatureMax', 'targetTemperatureStep']) if (Number.isFinite(item[key])) device[key] = item[key];
       for (const key of ['modeOptions', 'fanModeOptions', 'swingModeOptions', 'temperatureModes']) if (Array.isArray(item[key])) device[key] = clone(item[key]);
       for (const key of ['fanMode', 'swingMode']) if (typeof item[key] === 'string') device[key] = item[key];
+      removedRevisions.delete(device.id);
       devices.push(device); added.push(device); seedHistory(device, true);
     }
     if (added.length) {
@@ -624,5 +681,5 @@ export function createDeviceStore({ elderExamples = false, seedMode = 'normal', 
 
   devices.forEach((device) => seedHistory(device));
 
-  return { getDevices, get, getSummary, getRoomCapabilities, getExecution, getControls, requestControl, requestPower, updateMedicationReminder, getHistory, getTrend, patch, moveRoomDevices, assignDevices, renameDevice, addDevices, subscribe, startPreviewExecution, destroy };
+  return { getDevices, get, getSummary, getRoomCapabilities, getExecution, getControls, requestControl, requestPower, updateMedicationReminder, getHistory, getTrend, patch, moveRoomDevices, assignDevices, renameDevice, removeDevice, getRemovedNative: () => clone([...removedNative.values()]), rejoinNativeDevice, addDevices, subscribe, startPreviewExecution, destroy };
 }

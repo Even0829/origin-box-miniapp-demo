@@ -14,13 +14,21 @@ const FIXTURES = [
 export function createNativeDeviceOnboarding({ store, getRooms = () => [], onChange }) {
   const timers = new Set();
   const discovered = new Set();
+  const rejoined = new Set();
   const failures = new Map();
   let started = false, complete = false, disposed = false;
 
   function state() {
-    const items = FIXTURES.map((fixture) => {
-      const device = store.getDevices().find((item) => item.providerId === 'int' && item.externalId === fixture.externalId);
-      return { ...(device || fixture), status: device ? 'added' : failures.has(fixture.id) ? 'failed' : discovered.has(fixture.id) ? 'joining' : 'waiting', message: failures.get(fixture.id) || '' };
+    const live = store.getDevices().filter((device) => device.providerId === 'int');
+    const removed = store.getRemovedNative();
+    const reviewDevices = new Map(FIXTURES.map(fixture => [fixture.externalId, fixture]));
+    removed.forEach(device => reviewDevices.set(device.externalId, device));
+    live.filter(device => rejoined.has(device.externalId)).forEach(device => reviewDevices.set(device.externalId, device));
+    const pendingRejoin = new Set(removed.map(device => device.externalId));
+    const items = [...reviewDevices.values()].map((entry) => {
+      const device = live.find(item => item.externalId === entry.externalId);
+      const status = device ? 'added' : pendingRejoin.has(entry.externalId) ? 'rejoin' : failures.has(entry.id) ? 'failed' : discovered.has(entry.id) ? 'joining' : 'waiting';
+      return { ...(device || entry), status, message: failures.get(entry.id) || '' };
     });
     const boxRoomId = (getRooms() || []).some((room) => room.id === 'living') ? 'living' : null;
     return { items, complete, boxRoomId, added: items.filter((item) => item.status === 'added').length };
@@ -33,7 +41,7 @@ export function createNativeDeviceOnboarding({ store, getRooms = () => [], onCha
   function start() {
     if (disposed || started) return;
     started = true;
-    const missing = state().items.filter((item) => item.status !== 'added');
+    const missing = state().items.filter((item) => item.status === 'waiting' || item.status === 'joining');
     if (!missing.length) { complete = true; notify(); return; }
     // 计时模拟盒子发现／注册；离开流程页不停止已经启动的盒子侧演示。
     missing.forEach((item, index) => {
@@ -51,6 +59,12 @@ export function createNativeDeviceOnboarding({ store, getRooms = () => [], onCha
   }
   return {
     state, start,
+    rejoin(externalId) {
+      if (disposed) return { ok: false, message: '接入已结束，请重新打开' };
+      const result = store.rejoinNativeDevice(externalId);
+      if (result.ok) { rejoined.add(externalId); notify(); }
+      return result;
+    },
     retry() { if (!complete || !failures.size) return; started = false; complete = false; failures.clear(); start(); notify(); },
     destroy() { disposed = true; for (const timer of timers) clearTimeout(timer); timers.clear(); },
   };

@@ -2,7 +2,7 @@ import {guestSpaceState,guestCareData,guestConversationNotice,createGuestPages} 
 import {elderCareServices, elderMemories} from './elder-care-demo.js';
 import {installAccountReviewBridge} from './account-review.js?v=simple-invites-20261113';
 import {createAccountStore,seedAccountCase,loadAccountSession,saveAccountSession,ACCOUNT_BUILD} from './account-store.js?v=simple-invites-20261113';
-import {createAccountCenter} from './account-center.js?v=simple-invites-20261113';
+import {createAccountCenter} from './account-center.js?v=member-default-avatar-20261120';
 import {deriveSpaceState, spaceDetailContent} from './home-space-state.js?v=home-people-summary-20261105';
 import {createMemoryDialogue,readMemoryDialogue} from './memory-dialogue.js?v=memory-auto-scope-20261113';
 import {createMemoryStore} from './memory-store.js?v=memory-auto-scope-20261113';
@@ -11,16 +11,16 @@ import {previewNow} from './preview-clock.js';
 import {createMinePage} from './mine.js?v=memory-dialogue-20261113';
 import {createPeoplePage} from './people.js?v=simple-invites-20261113';
 import {createMemoryPage} from './memory.js?v=memory-detail-clean-20261113';
-import {createDeviceDetail} from './device-detail.js?v=device-detail-meta-20261118';
-import {createHomeContext} from './home-context.js?v=guest-ux-2';
-import {createHomeServices} from './home-services.js?v=guest-ux-2';
+import {createDeviceDetail} from './device-detail.js?v=remove-device-family-20261203';
+import {createHomeContext} from './home-context.js?v=home-notice-list-20261204';
+import {createHomeServices} from './home-services.js?v=device-removal-20261203';
 import {createConsciousness,getIdleExpression} from './consciousness.js?v=active-care-20261116';
 import {createConversation} from './conversation.js?v=guest-preview-20261119';
-import {createDeviceStore} from './device-store.js?v=device-list-finish-20261118';
-import {createDevicesPage} from './devices.js?v=device-list-finish-20261118';
-import {createDeviceSettings} from './device-settings.js?v=care-device-sources-20261118';
-import {createDeviceConnections} from './device-connections.js?v=care-device-sources-20261118';
-import {createDeviceOnboarding} from './device-onboarding.js?v=native-protocol-copy-20261021';
+import {createDeviceStore} from './device-store.js?v=remove-device-family-20261203';
+import {createDevicesPage} from './devices.js?v=device-removal-20261203';
+import {createDeviceSettings} from './device-settings.js?v=black-remove-buttons-20261203';
+import {createDeviceConnections} from './device-connections.js?v=device-discovery-20261203';
+import {createDeviceOnboarding} from './device-onboarding.js?v=device-account-tabs-20261204';
 import {createFirstUseLauncher} from './first-use-launcher.js?v=guest-preview-20261119';
 import {mountFirstUseResult} from './first-use-result.js?v=empty-copy-20261110';
 const firstUseMode=new URLSearchParams(location.search).get('first-use-result')||'';
@@ -281,8 +281,9 @@ const eventStages=[
 ];
 function startEvent(mode='air',{source='home'}={}){
   const living=rooms.find(r=>r.id==='living');if(!living){toast('客厅空间已移除，请先确认设备归属');return;}
+  if(airEventSources.some(id=>deviceStore.get(id)?.roomId!=='living')){if(source!=='chat')toast('客厅空气调整所需的设备已变化');return;}
   if(event&&!event.ended)clearEvent(true);
-  clearTimeout(eventTimer);scene=mode;event={id:`air-event-${++eventSerial}`,stage:0,mode,source,paused:false,history:[],ended:false};selected='living';graph.select(selected);pausedUntil=Infinity;$('#task-dot').hidden=false;advanceEvent();
+  clearTimeout(eventTimer);scene=mode;event={id:`air-event-${++eventSerial}`,stage:0,mode,source,paused:false,history:[],ended:false};selected='living';graph.select(selected);pausedUntil=Infinity;$('#task-dot').hidden=false;advanceEvent();return event;
 }
 function advanceEvent(){
   if(!event||event.paused||event.ended)return;const s=eventStages[event.stage];const living=rooms.find(r=>r.id==='living');if(!living)return;
@@ -383,7 +384,8 @@ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!sheet.open&&!homeVisible()){if($('#app').dataset.view==='chat'){e.preventDefault();conversation.back();}else if($('#app').dataset.view==='device-onboarding'){e.preventDefault();deviceOnboarding.back();}else if($('#app').dataset.view==='people'){e.preventDefault();peoplePage.back();}else if($('#app').dataset.view==='profile-detail'){e.preventDefault();minePage.back();}else if($('#app').dataset.view==='attention')backToConsciousness();else if($('#app').dataset.view==='memory-detail'){e.preventDefault();memoryPage.back();}else if($('#app').dataset.view==='device-detail'){e.preventDefault();deviceDetail.back();}else if($('#app').dataset.view==='spaces'&&spaceReturn==='profile'){minePage.openSection('family',true);}else if($('#app').dataset.view==='device-settings'){devicesPage.open();$('#device-settings').focus({preventScroll:true});}else backHome();}});
 const careMembers=guestPreview?[]:accountStore.participants();
 const careMemorySeeds=freshFamily||guestPreview?[]:elderMemories.filter(entry=>careMembers.some(person=>person.id===entry.personId) && (!entry.ownerId || careMembers.some(person=>person.id===entry.ownerId)));
-deviceStore=createDeviceStore({elderExamples:careMemorySeeds.length>0,initialDevices:accountBusiness?.devices,seedMode:freshFamily?'empty':'normal',offline:firstUseMode==='offline',getRooms:()=>rooms,onChange:handleDeviceChange,onRecord:recordDeviceFeedback,onReceipt:data=>showReceipt(data)});
+const airEventSources=['living-air','living-environment'];
+deviceStore=createDeviceStore({elderExamples:careMemorySeeds.length>0,initialDevices:accountBusiness?.devices,initialRemovedNative:accountBusiness?.removedNative,seedMode:freshFamily?'empty':'normal',offline:firstUseMode==='offline',getRooms:()=>rooms,onChange:handleDeviceChange,onRecord:recordDeviceFeedback,onReceipt:data=>showReceipt(data)});
 // 本地虚构的协同事件回看样例：只描述预置反馈，不在打开首页时发出控制。
 const viewingExample={id:'living-viewing-event',title:'已为客厅观影调整灯光和净化',summary:'主灯亮度35%，净化低噪运行；其他空间保留原安排',status:'已完成',state:'past',scope:'family',kind:'event',operationKind:'event',careEvent:true,deviceIds:['living-lamp','living-air'],image:'assets/home-card-lamp.png',entries:[[previewNow()-18*60000,'协同设备反馈','客厅主灯反馈35%，空气置地机反馈低噪运行；环境目标尚待数据验证']],reason:'你希望客厅观影时灯光柔和，净化继续运行并减少设备打扰。本次结合这两个需要安排设备',evidence:[{source:'本次观影要求',value:'客厅灯光柔和一些，净化继续运行并保持低噪',label:'用户要求'},{source:'客厅主灯与空气置地机反馈',value:'主灯亮度35%，净化处于低噪模式',label:'设备反馈'}],steps:[{label:'灯光反馈',text:'客厅主灯已反馈亮度35%'},{label:'净化反馈',text:'空气置地机已反馈低噪运行；空气改善尚未验证'}],next:'可直接告诉小元哪里需要调整或理解有误，确认后处理这一次'};
 consciousness=createConsciousness({careSeeds:[...elderCareServices(deviceStore,careMembers),viewingExample],seedMode:freshFamily?'empty':isolatedAccountPreview?'family':'normal',icon:uiIcon,openSheet,getRooms:()=>rooms,onOpenAttention:()=>homeServices?.open()});
@@ -408,8 +410,8 @@ function updateHomeService(data){
   homeServices?.upsert({...data,id});
   if(data.state!=='running')for(const [deviceId,parent]of modeDeviceParents){if(parent===id)modeDeviceParents.delete(deviceId);}
 }
-function restoreServiceOrigin(origin){if(origin.view==='home-services')homeServices.open();else backHome();if(origin.serviceId){if(origin.fromCard)homeServices.focusCard(origin.serviceId,{action:true});else homeServices.openDetail(origin.serviceId,{restoreScroll:true});}}
-function openHomeDevice(id,meta={}){homeDeviceReturn={view:meta.returnTo||$('#app').dataset.view||'home',serviceId:meta.serviceId,fromCard:meta.fromCard,deviceId:id};deviceDetail.open(id);}
+function restoreServiceOrigin(origin){if(origin.view==='home-services')homeServices.open();else backHome();if(origin.onReturn)origin.onReturn();else if(origin.serviceId){if(origin.fromCard)homeServices.focusCard(origin.serviceId,{action:true});else homeServices.openDetail(origin.serviceId,{restoreScroll:true});}}
+function openHomeDevice(id,meta={}){homeDeviceReturn={view:meta.returnTo||$('#app').dataset.view||'home',serviceId:meta.serviceId,fromCard:meta.fromCard,onReturn:meta.onReturn,deviceId:id};deviceDetail.open(id);}
 function converseFromService(options){homeConversationReturn={view:$('#app').dataset.view||'home',serviceId:options.serviceId,fromCard:options.fromCard};conversation.openService(options);}
 async function restoreCareDevice(id,target,options){
   careRestoreParents.set(id,options.serviceId);
@@ -425,17 +427,36 @@ async function adjustCareEventDevice(id,target,options){
 }
 
 function handleDeviceChange(change){
+  const removed=change.type==='device-removed';
   if(change.type.endsWith('-requested'))for(const id of change.deviceIds){
     const pending=deviceStore.get(id)?.pending;if(!pending)continue;
     const parent=careRestoreParents.get(id)||careEventParents.get(id)||modeDeviceParents.get(id);
     if(parent)sceneControlRequests.set(pending.id,{serviceId:parent,deviceId:id});
     if(homeDeviceReturn?.serviceId&&homeDeviceReturn.deviceId===id)serviceAdjustments.set(id,{...homeDeviceReturn,requestId:pending.id});
   }
-  if(change.type.endsWith('-failed'))for(const id of change.deviceIds){
+  if(change.type.endsWith('-failed')||removed)for(const id of change.deviceIds){
     serviceAdjustments.delete(id);
     for(const [requestId,request]of sceneControlRequests)if(request.deviceId===id)sceneControlRequests.delete(requestId);
   }
   syncDeviceCounts();
+  if(change.type==='devices-assigned'||removed){
+    for(const id of change.deviceIds){
+      const device=deviceStore.get(id);
+      if(event&&!event.ended&&airEventSources.includes(id)&&device?.roomId!=='living')clearEvent(true);
+      for(const service of homeServices.getActiveDeviceServices(id)){
+        const name=change.deviceName??device?.name??'关联设备';
+        const remaining=service.deviceIds.filter(deviceId=>deviceId!==id&&deviceStore.get(deviceId));
+        const partial=removed&&remaining.length>0;
+        const title=partial?`${name}已退出本次照料`:`${name}的本次照料已结束`;
+        const reason=removed?`${name}已移出家庭`:`${name}的位置已调整`;
+        const summary=partial?`${reason}，仍可查看或调整其他关联设备`:`${reason}，保留本次照料的过程和反馈`;
+        const state=partial?'active':'past',status=partial?'部分受影响':'已结束';
+        consciousness.record({experienceId:service.id,title,summary,scope:service.scope,status,state,label:partial?'本次照料更新':'本次照料结束',text:summary});
+        homeServices.upsert({id:service.id,title,summary,state,status,deviceIds:partial?remaining:service.deviceIds,next:partial?'其他关联设备仍可使用。':'可查看本次已经发生的过程和设备反馈。',at:change.at});
+      }
+    }
+    homeServices.refresh();
+  }
 }
 function openAddDevice(){
   if(memberPreview){toast('设备接入由管理员维护');return;}
@@ -443,10 +464,35 @@ function openAddDevice(){
 }
 devicesPage=createDevicesPage({hasSpatialModel,page:$('#devices-page'),store:deviceStore,getRooms:()=>rooms,getFamilyName:()=>$('#home-title').textContent,setView,openSheet,toast,icon:uiIcon,onSettings:()=>deviceSettings.open(),onAddDevice:openAddDevice,onFamilyName:()=>openFamilyName(),onMenu:()=>firstUseLauncher?.toggle(),onDeviceDetail:id=>deviceDetail.open(id)});
 createWeatherPreview();
-deviceSettings=createDeviceSettings({page:$('#device-settings-page'),store:deviceStore,getRooms:()=>rooms,icon:uiIcon,setView,openSheet,toast,onBack:()=>{devicesPage.open();$('#device-settings').focus({preventScroll:true});},onAddRoom:()=>editRoom(),onEditRoom:id=>editRoom(id),onDeleteRoom:id=>{const room=rooms.find(room=>room.id===id);if(room)confirmDelete(room);},onRecord:data=>consciousness.record(data),getConnection:id=>deviceConnections?.getAccount(id)});
-deviceConnections=createDeviceConnections({seedAccounts:!freshFamily,store:deviceStore,getRooms:()=>rooms});
+deviceSettings=createDeviceSettings({page:$('#device-settings-page'),store:deviceStore,getRooms:()=>rooms,icon:uiIcon,setView,openSheet,toast,onBack:()=>{devicesPage.open();$('#device-settings').focus({preventScroll:true});},onAddRoom:()=>editRoom(),onEditRoom:id=>editRoom(id),onDeleteRoom:id=>{const room=rooms.find(room=>room.id===id);if(room)confirmDelete(room);},onRecord:data=>consciousness.record(data),getConnection:id=>deviceConnections?.getAccount(id),canManage:()=>!guestPreview&&accountStore.current()?.permission==='admin'});
+deviceConnections=createDeviceConnections({
+  seedAccounts:!freshFamily,
+  syncPreview:accountParams.get('device-sync'),
+  isBoxAvailable:()=>$('#app').dataset.boxConnection!=='unavailable',
+  onInventoryChange:()=>homeContext?.refreshNotices(),
+  store:deviceStore,getRooms:()=>rooms
+});
 deviceOnboarding=createDeviceOnboarding({page:$('#device-onboarding-page'),store:deviceStore,connections:deviceConnections,getRooms:()=>rooms,getFamilyName:()=>$('#home-title').textContent,setView,openSheet,toast,icon:uiIcon,onBack:({showAll=false}={})=>{devicesPage.open({showAll});$('#devices-add').focus({preventScroll:true});}});
-deviceDetail=createDeviceDetail({page:$('#device-detail-page'),store:deviceStore,connections:deviceConnections,getRooms:()=>rooms,setView,openSheet,toast,icon:uiIcon,onBack:id=>{if(homeDeviceReturn){const target=homeDeviceReturn;homeDeviceReturn=null;restoreServiceOrigin(target);return;}devicesPage.open();const trigger=[...$('#devices-page').querySelectorAll('[data-device-detail]')].find(button=>button.dataset.deviceDetail===id);(trigger||$('#devices-page').querySelector('[data-filter][aria-selected="true"]'))?.focus({preventScroll:true});},onSettings:id=>deviceSettings.editDevice(id,{restoreFocus:()=>$('#device-detail-page').querySelector('#dd-settings')?.focus({preventScroll:true})})});
+function openDiscoveredDevices({providerId,accountId,homeId}, returnToNotices){
+  if(guestPreview||accountStore.current()?.permission!=='admin')return;
+  deviceOnboarding.open({providerId,accountId,homeId,onBack:({showDevices})=>{
+    if(showDevices){devicesPage.open({showAll:true});$('#devices-add').focus({preventScroll:true});return;}
+    backHome();
+    returnToNotices();
+  }});
+}
+function returnToDevices(id){
+  devicesPage.open();
+  const trigger=id&&$('#devices-page').querySelector(`[data-device-detail="${CSS.escape(id)}"]`);
+  (trigger||$('#devices-page').querySelector('[data-filter][aria-selected="true"]'))?.focus({preventScroll:true});
+}
+deviceDetail=createDeviceDetail({page:$('#device-detail-page'),store:deviceStore,connections:deviceConnections,getRooms:()=>rooms,setView,openSheet,toast,icon:uiIcon,
+  onBack:id=>{if(homeDeviceReturn){const target=homeDeviceReturn;homeDeviceReturn=null;restoreServiceOrigin(target);return;}returnToDevices(id);},
+  onSettings:id=>deviceSettings.editDevice(id,{restoreFocus:()=>{
+    if(deviceStore.get(id))$('#dd-settings')?.focus({preventScroll:true});
+    else{homeDeviceReturn=null;returnToDevices();}
+  }})
+});
 const memoryStorageKey='origin-memory-dialogue:'+(requestedAccountToken || (firstUseMode ? accountToken : 'normal'));
 const savedMemory=guestPreview?null:readMemoryDialogue(sessionStorage,memoryStorageKey);
 let memoryLastAt=Math.max(0,...(savedMemory?.records || []).map(x=>Number(x.updatedAt)||0),...(savedMemory?.threads || []).flatMap(x=>(x.messages || []).map(m=>Number(m.at)||0)));
@@ -457,7 +503,7 @@ memoryPage=createMemoryPage({page:$('#memory-page'),detailPage:$('#memory-detail
 peoplePage=createPeoplePage({memberMode:!!accountStore,seedPeople:!accountStore&&!freshFamily,page:$('#people-page'),setView,openSheet,toast,onRecord:data=>consciousness.record(data),onChange:profiles=>{if(accountStore)persistRecognition(profiles);minePage?.refresh();homeContext?.refresh();},onBack:()=>accountStore?minePage.openSection('self'):peopleReturn?.view==='profile-detail'?minePage.openSection(peopleReturn.section,true):minePage.back()});
 minePage=createMinePage({profile:['admin','member'].includes(firstUseMode)?{nickname:'小沐',members:freshFamily?[{id:'self',name:'小沐',role:'家庭管理者'}]:memberPreview?[{id:'owner',name:'潘多拉',role:'家庭管理者'},{id:'member-he',name:'小禾',role:'家庭成员'},{id:'self',name:'小沐',role:'家庭成员'}]:undefined}:null,canManage:()=>!memberPreview,getBoxStatus:()=>$('#app').dataset.boxConnection==='unavailable'?'暂时无法连接':'在线',page:$('#mine-page'),detailPage:$('#mine-detail-page'),setView,openSheet,toast,store:deviceStore,connections:deviceConnections,getRooms:()=>rooms,getFamilyName:()=>$('#home-title').textContent,getPeopleSummary:()=>peoplePage.getSummary(),onPeople:()=>{peopleReturn={view:$('#app').dataset.view,section:minePage.section};peoplePage.open();},onMemory:()=>memoryPage.open(),onSpaces:openManage,onFamilyName:returnTo=>openFamilyName({returnTo}),onOnboarding:options=>deviceOnboarding.open(options),onRecord:data=>consciousness.record(data)});
 // Default and isolated reviews use the same unified member model.
-function accountBusinessSnapshot(){return {rooms,devices:deviceStore.getDevices(),memories:memoryStore.dumpForReview(),memoryThreads:memoryDialogue.snapshot().threads};}
+function accountBusinessSnapshot(){return {rooms,devices:deviceStore.getDevices(),removedNative:deviceStore.getRemovedNative(),memories:memoryStore.dumpForReview(),memoryThreads:memoryDialogue.snapshot().threads};}
 function persistAccountBusiness(){try{sessionStorage.setItem('origin-account-business:'+accountToken,JSON.stringify(accountBusinessSnapshot()));saveAccountSession(accountToken,accountStore.snapshot());}catch{toast('预览存储空间不足，请使用较小的资料文件');}}
 async function accountJourney(options={}){
   await accountMediaPending;
@@ -485,11 +531,14 @@ function rememberScenarioMemory(entry){
   const result=memoryStore.update(memoryId,{...value,type:'long',visibility:'family'});
   return result.ok&&typeof enabled==='boolean'&&result.item.enabled!==enabled?memoryStore.setEnabled(memoryId,enabled):result;
 }
-homeContext=createHomeContext({readOnly:guestPreview,showAlerts:!guestPreview,hasSpatialModel,seedInsights:!guestPreview&&!freshFamily&&!accountBusiness,container:$('#home-context'),getRooms:()=>rooms,getPeople:()=>peoplePage.getParticipants(),getSpaceState:getRoomState,getMemories:()=>memoryStore.getMemories(),onRemember:rememberScenarioMemory,store:deviceStore,openSheet,toast,icon:uiIcon,onSpaceDetail:id=>openRoom(id),onDeviceDetail:openHomeDevice,onService:updateHomeService,onRecord:data=>consciousness.record(data),onServiceDetail:id=>homeServices.openDetail(id)});
+homeContext=createHomeContext({readOnly:guestPreview,showAlerts:!guestPreview,hasSpatialModel,seedInsights:!guestPreview&&!freshFamily&&!accountBusiness,container:$('#home-context'),getRooms:()=>rooms,getPeople:()=>peoplePage.getParticipants(),getSpaceState:getRoomState,getMemories:()=>memoryStore.getMemories(),onRemember:rememberScenarioMemory,store:deviceStore,openSheet,toast,icon:uiIcon,onSpaceDetail:id=>openRoom(id),onDeviceDetail:openHomeDevice,onService:updateHomeService,onRecord:data=>consciousness.record(data),onServiceDetail:id=>homeServices.openDetail(id),
+  getDiscoveries:()=>!guestPreview&&accountStore.current()?.permission==='admin'?deviceConnections.getPendingDiscoveries():[],
+  onOpenDiscovery:openDiscoveredDevices
+});
 let overviewHeight=$('#home-context').offsetHeight;
 $('#home-context').addEventListener('homecontext:heightchange',()=>{const next=$('#home-context').offsetHeight,scroller=$('#home-scroll');if(scroller.scrollTop>120)scroller.scrollTop+=next-overviewHeight;overviewHeight=next;});
 syncDeviceCounts();
-conversation=createConversation({requestNotice:guestPreview?guestConversationNotice:null,memoryDialogue,seedConversations:!firstUseMode,icon:uiIcon,setView,onHome:()=>{if(homeConversationReturn){const origin=homeConversationReturn;homeConversationReturn=null;restoreServiceOrigin(origin);}else backHome();},openSheet,toast,getRooms:()=>rooms,getLampLevel:()=>{const lamp=deviceStore.get('living-lamp');return lamp?.power?lamp.level:0;},getLampDevice:()=>deviceStore.get('living-lamp'),onRecord:data=>consciousness.record(data),startAir:()=>{if(!event||event.ended||event.mode!=='air'||event.source!=='chat')startEvent('air',{source:'chat'});return event;},cancelAir:id=>{if(event?.id===id&&!event.ended)clearEvent(true);},onDevice:data=>{const lamp=deviceStore.get('living-lamp');if(lamp?.roomId==='living'&&lamp.online&&lamp.permissions.control&&!lamp.pending)showReceipt({deviceId:lamp.id,roomId:lamp.roomId,kind:'lamp',name:lamp.name,summary:data.summary,image:lamp.image,percentage:data.percentage});}});
+conversation=createConversation({requestNotice:guestPreview?guestConversationNotice:null,memoryDialogue,seedConversations:!firstUseMode,icon:uiIcon,setView,onHome:()=>{if(homeConversationReturn){const origin=homeConversationReturn;homeConversationReturn=null;restoreServiceOrigin(origin);}else backHome();},openSheet,toast,getRooms:()=>rooms,getLampLevel:()=>{const lamp=deviceStore.get('living-lamp');return lamp?.power?lamp.level:0;},getLampDevice:()=>deviceStore.get('living-lamp'),onRecord:data=>consciousness.record(data),startAir:()=>!event||event.ended||event.mode!=='air'||event.source!=='chat'?startEvent('air',{source:'chat'}):event,cancelAir:id=>{if(event?.id===id&&!event.ended)clearEvent(true);},onDevice:data=>{const lamp=deviceStore.get('living-lamp');if(lamp?.roomId==='living'&&lamp.online&&lamp.permissions.control&&!lamp.pending)showReceipt({deviceId:lamp.id,roomId:lamp.roomId,kind:'lamp',name:lamp.name,summary:data.summary,image:lamp.image,percentage:data.percentage});}});
 if(guestPreview){const guestPages=createGuestPages({memoryPage:$('#memory-page'),profilePage:$('#mine-page'),setView,toast});memoryPage=guestPages.memory;minePage=guestPages.profile;$('#home-name').disabled=true;$('#home-name').setAttribute('aria-label','当前家庭');$('#manage-spaces').hidden=true;}
 $('#back-home').innerHTML=uiIcon('back');
 if(!freshFamily)consciousness.updateCurrent(currentExpression());

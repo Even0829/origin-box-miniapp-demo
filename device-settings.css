@@ -40,7 +40,7 @@
 .sheet[data-content=device-assignment],.sheet[data-content=device-batch-target]{height:630px;min-height:500px}
 .sheet[data-content=device-batch]{height:720px;min-height:600px}
 .sheet[data-content^=device-] .sheet-header{position:sticky;top:-12px;background:var(--base);z-index:1;padding:8px 0;margin-top:-8px}
-.sheet[data-content=device-rename] .sheet-header{position:static;background:transparent;padding:0;margin-top:0}
+.sheet[data-content^=device-][data-variant=float] .sheet-header{position:static;background:transparent;padding:0;margin-top:0}
 .ds-modal-device{display:flex;align-items:center;gap:17px;margin:0 0 26px;padding:12px 2px}
 .ds-modal-device .ds-device-image{width:64px;height:70px}
 .ds-modal-device>div{flex:1;min-width:0}

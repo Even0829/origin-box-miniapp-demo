@@ -1,8 +1,10 @@
-import { createNativeDeviceOnboarding } from './native-device-onboarding.js?v=native-relation-20261021';
+import { createNativeDeviceOnboarding } from './native-device-onboarding.js?v=remove-device-family-20261203';
 
 const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const NO_ROOM = '__no_room__';
 const QR_ASSET = 'assets/onboarding-qr.png';
+const INVENTORY_TRANSITION_MS = 520;
+const inventoryClock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' });
 
 // Provider screens are local fixtures. No credentials, User Codes or authorization tokens are persisted.
 export function createDeviceOnboarding({ page, store, connections, getRooms, getFamilyName, setView, openSheet, toast, icon, onBack }) {
@@ -19,6 +21,7 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
   let qrExpires = 0, qrSaved = false, expiryTimer = null, error = '', progressStep = 0;
   let authorizationRequest = null, authorizationSequence = 0;
   let importedAccountId = null;
+  let syncRequest = 0, syncFailure = null, usingCache = false;
   let entryBack=onBack,directEntry=false;
   const rooms = () => getRooms() || [];
   const roomName = (id) => rooms().find((room) => room.id === id)?.name || '未设置空间';
@@ -33,7 +36,6 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     chevron: '<path d="m9 5 7 7-7 7"/>',
-    'chevron-down': '<path d="m5 9 7 7 7-7"/>',
     'location-unset': '<path d="M18 17c-2 3-6 6-6 6S4 16 4 10a8 8 0 0 1 13-6"/><path d="m3 3 18 18M10 8a3 3 0 0 0 4 4"/>',
     room: '<path d="m4 10 8-7 8 7v10H4V10Z"/><path d="M9 20v-7h6v7"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
@@ -84,9 +86,23 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     layout('新增设备', `<div class="ob-intro"><p class="ob-eyebrow">连接你的设备</p><h2>让小元接入更多能力</h2><p>选择接入方式，连接你的家庭设备</p></div><div class="ob-family">${glyph('room')}<span>${e(getFamilyName())}</span></div><div class="ob-provider-list"><button class="ob-provider-card" data-ob-provider="int">${brand('int')}<span class="ob-provider-copy"><strong>引态</strong><small>支持引态协议的设备可自动接入，<br>并识别与盒子的位置关系</small></span>${glyph('chevron')}</button>${providers.map((item) => {
       const accounts = connections.getAccounts(item.id);
       const connected = accounts.filter((entry) => entry.status === 'connected').length;
-      const detail = connected ? `已连接 ${connected} 个账号 · 选择设备` : accounts.length ? '连接已过期 · 重新授权' : item.subtitle;
+      const pending = connections.getPendingDiscoveries(item.id).reduce((count, group) => count + group.count, 0);
+      const detail = connected ? `已连接 ${connected} 个账号 · ${pending ? `${pending} 台新设备` : '选择设备'}` : accounts.length ? '连接已过期 · 重新授权' : item.subtitle;
       return `<button class="ob-provider-card" data-ob-provider="${e(item.id)}">${brand(item.id)}<span class="ob-provider-copy"><strong>${e(item.name)}</strong><small>${e(detail)}</small></span>${glyph('chevron')}</button>`;
     }).join('')}</div><p class="ob-source-note">引态设备无需登录账号或扫码<br>米家／涂鸦设备需先添加至对应厂商 App</p>`);
+  }
+
+  function nativeDeviceMarkup(item) {
+    const status = { added: '已加入', failed: '暂未接入', joining: '接入中', rejoin: '曾移出家庭' }[item.status];
+    const capabilities = item.capabilities?.length ? item.capabilities : [...item.inputCapabilities, ...item.responseCapabilities];
+    let action = '';
+    if (item.status === 'added') {
+      const space = item.roomId ? `${item.roomSource === 'automatic' ? '已识别' : '已设置'} · ${e(roomName(item.roomId))}` : '未设置空间';
+      action = `<button class="ob-native-space" data-ob-space="${e(item.id)}" aria-label="设置${e(item.name)}的空间"><span>${space}</span><span>${item.roomId ? '调整空间' : '设置空间'}${glyph('chevron')}</span></button>`;
+    }
+    if (item.status === 'failed') action = `<p class="ob-native-message">${e(item.message)}</p>`;
+    if (item.status === 'rejoin') action = `<button class="ob-native-space" data-ob-rejoin="${e(item.externalId)}" aria-label="重新加入${e(item.name)}"><span>重新加入</span>${glyph('chevron')}</button>`;
+    return `<article class="ob-native-device" data-ob-native-device="${e(item.id)}"><div class="ob-native-device-main">${brand('int')}<span><strong>${e(item.name)}</strong><small>${e(capabilities.join(' · '))}</small></span><span class="ob-native-device-status${item.status === 'added' ? ' is-added' : ''}">${status}</span></div>${action}</article>`;
   }
 
   function renderNative() {
@@ -94,8 +110,9 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     const visible = state.items.filter((item) => item.status !== 'waiting');
     const failed = state.items.some((item) => item.status === 'failed');
     const joining = visible.some((item) => item.status === 'joining');
-    const heading = state.complete ? failed ? '有设备暂未接入' : `已自动加入 ${state.added} 台设备` : joining ? '正在连接并识别位置关系' : state.added ? '继续留意附近的设备' : '正在等待附近的设备';
-    layout('引态设备', `<div class="ob-native-intro">${brand('int')}<p class="ob-eyebrow">引态 · 自动接入</p><h2>自动接入，识别位置关系</h2><p>支持引态协议的设备靠近运行中的引元盒子，即可自动接入，并识别与盒子的位置关系。<span class="ob-native-no-account">无需登录账号或扫码。</span></p></div><div class="ob-native-box"><span><strong>${e(getFamilyName())}</strong><small>引元盒子${state.boxRoomId ? ` · ${e(roomName(state.boxRoomId))}` : ''}</small></span><span class="ob-native-online"><i></i>运行中</span></div><section class="ob-native-results" aria-label="自动接入结果"><div class="ob-native-status" role="status"><i class="ob-native-indicator${state.complete ? ' is-complete' : ''}" aria-hidden="true">${state.complete ? check : ''}</i><h3>${e(heading)}</h3></div>${visible.length ? `<div class="ob-native-list">${visible.map((item) => `<article class="ob-native-device" data-ob-native-device="${e(item.id)}"><div class="ob-native-device-main">${brand('int')}<span><strong>${e(item.name)}</strong><small>${e(item.capabilities.join(' · '))}</small></span><span class="ob-native-device-status${item.status === 'added' ? ' is-added' : ''}">${item.status === 'added' ? '已加入' : item.status === 'failed' ? '暂未接入' : '接入中'}</span></div>${item.status === 'added' ? `<button class="ob-native-space" data-ob-space="${e(item.id)}" aria-label="设置${e(item.name)}的空间"><span>${item.roomId ? `${item.roomSource === 'automatic' ? '已识别' : '已设置'} · ${e(roomName(item.roomId))}` : '未设置空间'}</span><span>${item.roomId ? '调整空间' : '设置空间'}${glyph('chevron')}</span></button>` : item.status === 'failed' ? `<p class="ob-native-message">${e(item.message)}</p>` : ''}</article>`).join('')}</div>` : '<p class="ob-native-waiting">发现设备后，自动连接并识别与盒子的位置关系</p>'}</section><p class="ob-native-location-note">${state.added ? '小元可据此找到对应空间的设备，读取状态、调节灯光。识别不准确时可直接调整。' : '识别位置关系后，小元可找到对应空间的设备，读取状态、调节灯光。'}</p><button class="ob-native-help ob-link" data-ob-action="native-help">没有发现设备？${glyph('chevron')}</button>`, `<p class="ob-footer-note">离开此页，不影响盒子自动接入</p><div class="ob-footer-actions">${failed ? button('native-retry', '重新查看', 'secondary') : ''}${button('finish', '查看设备')}</div>`);
+    const rejoin = visible.some((item) => item.status === 'rejoin');
+    const heading = state.complete ? failed ? '有设备暂未接入' : rejoin ? '发现待重新加入的设备' : `已加入 ${state.added} 台设备` : joining ? '正在连接并识别位置关系' : state.added ? '继续留意附近的设备' : '正在等待附近的设备';
+    layout('引态设备', `<div class="ob-native-intro">${brand('int')}<p class="ob-eyebrow">引态 · 自动接入</p><h2>自动接入，识别位置关系</h2><p>支持引态协议的设备靠近运行中的引元盒子，即可自动接入，并识别与盒子的位置关系。<span class="ob-native-no-account">无需登录账号或扫码。</span></p></div><div class="ob-native-box"><span><strong>${e(getFamilyName())}</strong><small>引元盒子${state.boxRoomId ? ` · ${e(roomName(state.boxRoomId))}` : ''}</small></span><span class="ob-native-online"><i></i>运行中</span></div><section class="ob-native-results" aria-label="自动接入结果"><div class="ob-native-status" role="status"><i class="ob-native-indicator${state.complete ? ' is-complete' : ''}" aria-hidden="true">${state.complete ? check : ''}</i><h3>${e(heading)}</h3></div>${visible.length ? `<div class="ob-native-list">${visible.map(nativeDeviceMarkup).join('')}</div>` : '<p class="ob-native-waiting">发现设备后，自动连接并识别与盒子的位置关系</p>'}</section><p class="ob-native-location-note">${state.added ? '小元可据此找到对应空间的设备，读取状态、调节灯光。识别不准确时可直接调整。' : '识别位置关系后，小元可找到对应空间的设备，读取状态、调节灯光。'}</p><button class="ob-native-help ob-link" data-ob-action="native-help">没有发现设备？${glyph('chevron')}</button>`, `<p class="ob-footer-note">离开此页，不影响盒子自动接入</p><div class="ob-footer-actions">${failed ? button('native-retry', '重新查看', 'secondary') : ''}${button('finish', '查看设备')}</div>`);
   }
 
   function nativeHelp() {
@@ -142,14 +159,25 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     if (!remaining && !$('.ob-qr-expired')) render();
   }
 
+  function renderInventorySync() {
+    const cachedAt = syncFailure?.lastSuccessfulAt;
+    const syncTitle = syncFailure ? '暂时无法更新设备列表' : '正在加载设备列表';
+    const subtitle = [providerName(), accountLabel(account)].join(' · ');
+    const detail = syncFailure
+      ? `<p>${e(syncFailure.message)}</p>${cachedAt ? `<p>上次更新 ${e(inventoryClock.format(cachedAt))}</p>` : ''}`
+      : '';
+    const symbol = `<div class="ob-sync-symbol${syncFailure ? ' is-static' : ''}" aria-hidden="true">${brand()}</div>`;
+    const actions = syncFailure ? `<div class="ob-footer-actions">${cachedAt ? button('sync-cache', '查看上次清单', 'secondary') : ''}${button('sync-retry', '重新拉取')}</div>` : '';
+    layout('选择设备', `<div class="ob-inventory-state" role="status">${symbol}<div class="ob-result-summary"><h2>${syncTitle}</h2><p class="ob-sync-account">${e(subtitle)}</p>${detail}</div></div>`, actions, '3 / 3');
+  }
+
   function renderDevices() {
-    const homes = connections.getHomes(account.id);
-    const currentHome = homes.find((home) => home.id === homeId);
     const accounts = connections.getAccounts(providerId);
     const selectable = candidates.filter(eligible);
     const chosen = currentItems();
     const unassigned = chosen.filter((item) => !assignments.get(item.id)).length;
-    layout('选择设备', `<div class="ob-account-tabs-row"><div class="ob-account-tabs" role="tablist" aria-label="接入账号">${accounts.map((item) => `<button class="ob-account-tab" role="tab" data-ob-account-tab="${e(item.id)}" aria-selected="${item.id === account.id}" id="ob-account-tab-${e(item.id)}" aria-controls="ob-candidates" tabindex="${item.id === account.id ? '0' : '-1'}" title="${e(item.identifier)}"><span>${e(accountLabel(item))}</span>${item.status === 'expired' ? '<i class="ob-tab-expired" aria-label="需重新授权">!</i>' : ''}</button>`).join('')}</div><button class="ob-add-account" data-ob-action="add-account">${glyph('plus')}添加账号</button></div><div class="ob-account-strip"><div class="ob-account-identity"><strong>${e(account.name || providerName())}</strong><small>${e(account.identifier || providerName())}</small></div><button class="ob-link" data-ob-action="account-options">管理</button></div>${homes.length > 1 ? `<button class="ob-home-trigger" data-ob-action="choose-home"><span class="ob-home-label">${providerId === 'xiaomi' ? '米家家庭' : '账号家庭'}</span><span class="ob-home-value"><strong>${e(currentHome?.name || '选择家庭')}</strong><small>${e(currentHome?.count || 0)} 台</small></span>${glyph('chevron-down')}</button>` : ''}<div class="ob-selection-toolbar"><strong>${candidates.length} 台设备<span class="ob-caption"> · ${selectable.length} 台可加入</span></strong><button class="ob-link" data-ob-action="select-all" ${selectable.length ? '' : 'disabled'}>${selectable.length && selectable.every((item) => selected.has(item.id)) ? '取消全选' : '全选'}</button></div><div class="ob-batch-bar"><span>选择设备，确认所在空间</span><button class="ob-link" data-ob-action="batch-space" ${chosen.length ? '' : 'disabled'}>批量设置空间</button></div><div class="ob-candidate-list" id="ob-candidates" role="tabpanel" aria-labelledby="ob-account-tab-${e(account.id)}">${candidates.length ? candidates.map(candidateMarkup).join('') : '<p class="ob-empty">这个家庭暂时没有可接入的设备</p>'}</div>`, `<p class="ob-footer-note">${chosen.length ? `已选 ${chosen.length} 台${unassigned ? ` · ${unassigned} 台未设置空间` : ' · 位置已确认'}` : '选择要加入家庭的设备'}</p><div class="ob-footer-actions">${button('import', chosen.length ? `加入家庭（${chosen.length}）` : '加入家庭', 'primary', !chosen.length)}</div>`, '3 / 3');
+    const footerNote = chosen.length ? `<p class="ob-footer-note">已选 ${chosen.length} 台${unassigned ? ` · ${unassigned} 台未设置空间` : ' · 位置已确认'}</p>` : '';
+    layout('选择设备', `<div class="ob-account-tabs-row"><div class="ob-account-tabs" role="tablist" aria-label="接入账号">${accounts.map((item) => `<button class="ob-account-tab" role="tab" data-ob-account-tab="${e(item.id)}" aria-selected="${item.id === account.id}" id="ob-account-tab-${e(item.id)}" aria-controls="ob-candidates" tabindex="${item.id === account.id ? '0' : '-1'}" title="${e(item.identifier)}"><span>${e(accountLabel(item))}</span>${item.status === 'expired' ? '<i class="ob-tab-expired" aria-label="需重新授权">!</i>' : ''}</button>`).join('')}</div><button class="ob-add-account" data-ob-action="add-account">${glyph('plus')}添加账号</button></div><div class="ob-selection-toolbar"><strong>${candidates.length} 台设备<span class="ob-caption"> · ${selectable.length} 台可加入${usingCache ? ' · 上次清单' : ''}</span></strong><button class="ob-link" data-ob-action="account-options">账号管理</button></div><div class="ob-batch-bar"><span>设置设备空间</span><div class="ob-batch-actions"><button class="ob-link" data-ob-action="select-all" ${selectable.length ? '' : 'disabled'}>${selectable.length && selectable.every((item) => selected.has(item.id)) ? '取消全选' : '全选'}</button><button class="ob-link" data-ob-action="batch-space" ${chosen.length ? '' : 'disabled'}>批量设置空间</button></div></div><div class="ob-candidate-list" id="ob-candidates" role="tabpanel" aria-labelledby="ob-account-tab-${e(account.id)}">${candidates.length ? candidates.map(candidateMarkup).join('') : '<p class="ob-empty">这个家庭暂时没有可接入的设备</p>'}</div>`, `${footerNote}<div class="ob-footer-actions">${button('import', chosen.length ? `加入家庭（${chosen.length}）` : '加入家庭', 'primary', !chosen.length)}</div>`, '3 / 3');
   }
 
   function candidateMarkup(item) {
@@ -158,7 +186,7 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     const checked = selected.has(item.id) && !disabled;
     const description = item.supported === false ? item.unsupportedReason || '当前暂不支持接入' : (item.capabilities || []).join(' · ') || '读取设备状态';
     const warning = !disabled ? [item.partial || '', item.online === false ? '离线 · 可先加入' : ''].filter(Boolean).join(' · ') : '';
-    return `<article class="ob-candidate${disabled ? ' is-disabled' : ''}${checked ? ' is-selected' : ''}"><div class="ob-candidate-main"><label class="ob-candidate-choice">${existing ? '' : `<input type="checkbox" data-ob-device="${e(item.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} aria-label="${e(item.name)}${disabled ? ` ${e(description)}` : ''}">`}${image(item)}<span class="ob-candidate-copy"><strong>${e(item.name)}</strong><small class="ob-capabilities">${e(description)}</small>${warning ? `<span class="ob-device-note${item.partial ? ' is-partial' : ''}">${e(warning)}</span>` : ''}</span>${existing ? '<span class="ob-added-label">已接入</span>' : `<span class="ob-check" aria-hidden="true">${check}</span>`}</label></div>${!disabled ? `<div class="ob-candidate-bottom"><span class="ob-origin-room">${item.manufacturerRoom ? `厂商房间：${e(item.manufacturerRoom)}` : '厂商未设置房间'}</span><button class="ob-space-choice" data-ob-space="${e(item.id)}" aria-label="设置${e(item.name)}的空间">${glyph('room')}<span>${e(roomName(assignments.get(item.id)))}</span>${glyph('chevron')}</button></div>` : ''}</article>`;
+    return `<article class="ob-candidate${disabled ? ' is-disabled' : ''}${checked ? ' is-selected' : ''}"><div class="ob-candidate-main"><label class="ob-candidate-choice">${existing ? '' : `<input type="checkbox" data-ob-device="${e(item.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} aria-label="${e(item.name)}${disabled ? ` ${e(description)}` : ''}">`}${image(item)}<span class="ob-candidate-copy"><strong>${e(item.name)}${item.newDiscovery && !disabled ? '<span class="ob-new-device-label">新发现</span>' : ''}</strong><small class="ob-capabilities">${e(description)}</small>${warning ? `<span class="ob-device-note${item.partial ? ' is-partial' : ''}">${e(warning)}</span>` : ''}</span>${existing ? '<span class="ob-added-label">已接入</span>' : `<span class="ob-check" aria-hidden="true">${check}</span>`}</label></div>${!disabled ? `<div class="ob-candidate-bottom"><span class="ob-origin-room">${item.manufacturerRoom ? `厂商房间：${e(item.manufacturerRoom)}` : '厂商未设置房间'}</span><button class="ob-space-choice" data-ob-space="${e(item.id)}" aria-label="设置${e(item.name)}的空间">${glyph('room')}<span>${e(roomName(assignments.get(item.id)))}</span>${glyph('chevron')}</button></div>` : ''}</article>`;
   }
 
   function renderProgress() {
@@ -179,6 +207,7 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     else if (stage === 'native') renderNative();
     else if (stage === 'connect') renderConnect();
     else if (stage === 'devices') renderDevices();
+    else if (stage === 'inventory-sync') renderInventorySync();
     else if (stage === 'progress') renderProgress();
     else if (stage === 'result') renderResult();
   }
@@ -190,21 +219,56 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     if (id === 'int') { stage = 'native'; error = ''; native.start(); topRender(); return; }
     const accounts = connections.getAccounts(id);
     const connected = accounts.find((item) => item.status === 'connected');
-    if (connected) loadDevices(connected);
+    const nextDiscovery = connections.getPendingDiscoveries(id)[0];
+    if (connected) loadDevices(accounts.find(item => item.id === nextDiscovery?.accountId) || connected, nextDiscovery?.homeId);
     else startConnection(id, accounts[0] || null);
   }
 
-  function loadDevices(nextAccount, nextHomeId = null) {
+  function showSyncedDevices(cached = false, { keepScroll = false } = {}) {
+    const homes = connections.getHomes(account.id);
+    if (!homes.some(home => home.id === homeId)) homeId = homes[0]?.id || null;
+    candidates = connections.getDevices(account.id, homeId).sort((a, b) =>
+      Number(b.newDiscovery) - Number(a.newDiscovery)
+      || (b.newDiscovery && a.newDiscovery ? b.firstSeenAt - a.firstSeenAt : 0)
+      || Number(!eligible(a)) - Number(!eligible(b))
+    );
+    const available = new Set(candidates.filter(eligible).map(item => item.id));
+    selected = new Set([...selected].filter(id => available.has(id)));
+    assignments = new Map([...assignments].filter(([id]) => available.has(id)));
+    usingCache = cached;
+    stage = 'devices';
+    if (keepScroll) render();
+    else topRender();
+  }
+
+  async function loadDevices(nextAccount, nextHomeId = null, { preserveDraft = false, force = false, cached = false, inline = false } = {}) {
     stopExpiry();
     account = nextAccount;
     previousAccount = nextAccount;
     providerId = nextAccount.providerId;
-    const homes = connections.getHomes(account.id);
-    homeId = homes.some((home) => home.id === nextHomeId) ? nextHomeId : homes[0]?.id || null;
-    candidates = (connections.getDevices(account.id, homeId) || []).sort((a, b) => Number(!eligible(a)) - Number(!eligible(b)));
-    clearDraft();
-    stage = 'devices';
-    topRender();
+    homeId = nextHomeId;
+    if (!preserveDraft) clearDraft();
+    syncFailure = null;
+    const version = generation, request = ++syncRequest;
+    const expectedStage = inline ? 'devices' : 'inventory-sync';
+    if (inline) showSyncedDevices();
+    else {
+      stage = 'inventory-sync';
+      topRender();
+    }
+    const [sync] = await Promise.all([
+      cached ? { ok: true } : connections.syncInventory(nextAccount.id, { force }),
+      inline ? null : new Promise(resolve => setTimeout(resolve, INVENTORY_TRANSITION_MS)),
+    ]);
+    if (!canRender(version) || stage !== expectedStage || request !== syncRequest) return;
+    if (sync.ok) showSyncedDevices(cached, { keepScroll: inline });
+    else if (sync.code === 'authorization') startConnection(nextAccount.providerId, connections.getAccount(nextAccount.id));
+    else if (inline) {
+      usingCache = Boolean(sync.lastSuccessfulAt);
+      render();
+      toast(sync.message);
+    }
+    else { syncFailure = sync; render(); }
   }
 
   function startConnection(id, existing = null) {
@@ -240,10 +304,10 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     modal('#ob-discard-draft').onclick = () => { closeSheet(); clearDraft(); proceed(); };
   }
 
-  function exit({ showAll = false } = {}) {
+  function exit({ showAll = false, showDevices = false } = {}) {
     if (busy) return;
-    const leave = () => { generation++; active = false; stopExpiry(); clearDraft(); userCode = ''; authorizationRequest = null; entryBack({ showAll }); };
-    if (stage === 'devices') confirmDiscard(leave); else leave();
+    const leave = () => { generation++; active = false; stopExpiry(); clearDraft(); userCode = ''; authorizationRequest = null; entryBack({ showAll, showDevices }); };
+    if (stage === 'devices' || stage === 'inventory-sync') confirmDiscard(leave); else leave();
   }
 
   function back() {
@@ -251,7 +315,7 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     error = '';
     if (stage === 'sources' || stage === 'result') { exit(); return; }
     if (stage === 'native') { if (directEntry) exit(); else { stage = 'sources'; providerId = null; topRender(); } return; }
-    if (stage === 'devices') { if(directEntry){exit();return;}confirmDiscard(() => { stage = 'sources'; providerId = null; account = null; topRender(); }); return; }
+    if (stage === 'devices' || stage === 'inventory-sync') { if(directEntry){exit();return;}confirmDiscard(() => { stage = 'sources'; providerId = null; account = null; topRender(); }); return; }
     if (connectStep === 'xiaomi-login') connectStep = 'xiaomi-account';
     else if (connectStep === 'xiaomi-account') connectStep = 'intro';
     else if (connectStep === 'tuya-qr') { stopExpiry(); authorizationRequest = null; connectStep = 'tuya-code'; }
@@ -261,16 +325,23 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
 
   function accountOptions() {
     const accounts = connections.getAccounts(providerId);
-    openSheet('账号管理', `<div class="ob-connected-list">${accounts.map((item) => `<button class="ob-account-row" data-ob-account="${e(item.id)}">${brand(providerId)}<span class="ob-provider-copy"><strong>${e(item.name)}</strong><small>${e(item.identifier)}</small></span><span class="ob-status${item.status === 'expired' ? ' is-expired' : ''}">${item.status === 'expired' ? '需重新授权' : item.id === account?.id ? '当前账号' : '已连接'}</span>${glyph('chevron')}</button>`).join('')}</div><div class="dialog-actions"><button class="secondary-button" id="ob-reauthorize-current">${glyph('refresh')}重新授权</button><button class="primary-button" id="ob-connect-another">${glyph('plus')}添加账号</button></div>`, { restoreFocus: () => $('[data-ob-action="account-options"]')?.focus({ preventScroll: true }) });
+    const homes = connections.getHomes(account.id);
+    const currentHome = homes.find(home => home.id === homeId);
+    const rows = accounts.map(item => `<button class="ob-managed-account" data-ob-managed-account="${e(item.id)}"><span><strong>${e(item.name)}</strong><small>${e(item.identifier)}</small></span><span class="ob-caption">${item.status === 'expired' ? '需重新授权' : item.id === account.id ? '当前账号' : '已连接'}</span>${glyph('chevron')}</button>`).join('');
+    const homeAction = homes.length > 1 ? `<button class="ob-managed-account" id="ob-manage-homes"><span><strong>切换厂商家庭</strong><small>${e(currentHome?.name || '选择接入来源')}</small></span>${glyph('chevron')}</button>` : '';
+    openSheet('账号管理', `<div class="ob-managed-accounts">${rows}${homeAction}</div><div class="dialog-actions"><button class="secondary-button" id="ob-reauthorize-current">重新授权</button><button class="primary-button" id="ob-connect-another">添加账号</button></div>`, { restoreFocus: () => $('[data-ob-action="account-options"]')?.focus({ preventScroll: true }) });
     sheet.dataset.content = 'onboarding-accounts';
-    sheet.querySelectorAll('[data-ob-account]').forEach((target) => { target.onclick = () => {
-      const next = accounts.find((item) => item.id === target.dataset.obAccount);
-      if (!next) return;
-      closeSheet();
-      activateAccount(next.id);
-    }; });
+    for (const row of sheet.querySelectorAll('[data-ob-managed-account]')) {
+      row.onclick = () => { closeSheet(); activateAccount(row.dataset.obManagedAccount); };
+    }
+    const homeButton = modal('#ob-manage-homes');
+    if (homeButton) homeButton.onclick = chooseHome;
     modal('#ob-connect-another').onclick = () => { closeSheet(); addAccount(); };
-    modal('#ob-reauthorize-current').onclick = () => { const current = account; closeSheet(); confirmDiscard(() => startConnection(current.providerId, current)); };
+    modal('#ob-reauthorize-current').onclick = () => {
+      const current = connections.getAccount(account.id);
+      closeSheet();
+      if (current) confirmDiscard(() => startConnection(current.providerId, current));
+    };
   }
 
   function activateAccount(id) {
@@ -280,7 +351,7 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     confirmDiscard(() => {
       const latest = connections.getAccounts(ownerProviderId).find((item) => item.id === id);
       if (!latest) { toast('账号信息已变化，请重新选择'); return; }
-      if (latest.status === 'connected') loadDevices(latest);
+      if (latest.status === 'connected') loadDevices(latest, null, { inline: true });
       else startConnection(ownerProviderId, latest);
     });
   }
@@ -296,9 +367,10 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     const homes = connections.getHomes(sourceAccountId);
     if (homes.length < 2) return;
     let target = homeId;
-    openSheet('选择家庭', `<fieldset class="ob-home-options"><legend class="ob-visually-hidden">选择${providerId === 'xiaomi' ? '米家' : '账号'}家庭</legend>${homes.map((home) => `<label class="ob-home-option"><input type="radio" name="ob-home-choice" value="${e(home.id)}" ${home.id === target ? 'checked' : ''}>${glyph('room')}<span><strong>${e(home.name)}</strong><small>${e(home.count)} 台设备</small></span><span class="ob-choice-mark" aria-hidden="true"></span></label>`).join('')}</fieldset><div class="dialog-actions"><button class="secondary-button" id="ob-home-cancel">取消</button><button class="primary-button" id="ob-home-confirm" disabled>确认家庭</button></div>`, { restoreFocus: () => $('[data-ob-action="choose-home"]')?.focus({ preventScroll: true }) });
+    const returnToAccounts = () => { accountOptions(); modal('#ob-manage-homes')?.focus({ preventScroll: true }); };
+    openSheet('选择家庭', `<fieldset class="ob-home-options"><legend class="ob-visually-hidden">选择${providerId === 'xiaomi' ? '米家' : '账号'}家庭</legend>${homes.map((home) => `<label class="ob-home-option"><input type="radio" name="ob-home-choice" value="${e(home.id)}" ${home.id === target ? 'checked' : ''}>${glyph('room')}<span><strong>${e(home.name)}</strong><small>${e(home.count)} 台设备</small></span><span class="ob-choice-mark" aria-hidden="true"></span></label>`).join('')}</fieldset><div class="dialog-actions"><button class="secondary-button" id="ob-home-cancel">取消</button><button class="primary-button" id="ob-home-confirm" disabled>确认家庭</button></div>`, { onCancel: returnToAccounts });
     sheet.dataset.content = 'onboarding-home';
-    modal('#ob-home-cancel').onclick = closeSheet;
+    modal('#ob-home-cancel').onclick = returnToAccounts;
     sheet.querySelectorAll('[name="ob-home-choice"]').forEach((input) => { input.onchange = () => { target = input.value; modal('#ob-home-confirm').disabled = target === homeId; }; });
     modal('#ob-home-confirm').onclick = () => {
       if (account?.id !== sourceAccountId) { closeSheet(); toast('账号已变化，请重新选择家庭'); return; }
@@ -380,7 +452,7 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     userCode = '';
     authorizationRequest = null;
     toast('账号已连接');
-    loadDevices(next);
+    loadDevices(next, homeId);
   }
 
   async function importSelection(retry = false) {
@@ -432,13 +504,20 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     if (providerButton) { selectProvider(providerButton.dataset.obProvider); return; }
     const accountTab = event.target.closest('[data-ob-account-tab]');
     if (accountTab) { activateAccount(accountTab.dataset.obAccountTab); return; }
+    const rejoin = event.target.closest('[data-ob-rejoin]');
+    if (rejoin) {
+      const result = native.rejoin(rejoin.dataset.obRejoin);
+      toast(result.message);
+      if (result.ok) $(`[data-ob-space="${CSS.escape(result.device.id)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
     const spaceButton = event.target.closest('[data-ob-space]');
     if (spaceButton) { chooseSpace([spaceButton.dataset.obSpace]); return; }
     const target = event.target.closest('[data-ob-action]');
     if (!target || target.disabled) return;
     const action = target.dataset.obAction;
     if (action === 'back') back();
-    else if (action === 'close' || action === 'finish') exit({ showAll: action === 'finish' && stage === 'native' });
+    else if (action === 'close' || action === 'finish') exit({ showAll: action === 'finish' && stage === 'native', showDevices: action === 'finish' && stage === 'result' && Boolean(result?.added.length || result?.skipped.length) });
     else if (action === 'native-help') nativeHelp();
     else if (action === 'native-retry') native.retry();
     else if (action === 'mi-open') { connectStep = 'xiaomi-account'; error = ''; topRender(); }
@@ -462,7 +541,8 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
     else if (action === 'tuya-save') saveQR();
     else if (action === 'account-options') accountOptions();
     else if (action === 'add-account') addAccount();
-    else if (action === 'choose-home') chooseHome();
+    else if (action === 'sync-retry') loadDevices(account, homeId, { preserveDraft: true, force: true });
+    else if (action === 'sync-cache') loadDevices(account, homeId, { preserveDraft: true, cached: true });
     else if (action === 'select-all') { const items = candidates.filter(eligible); const all = items.every((item) => selected.has(item.id)); items.forEach((item) => all ? selected.delete(item.id) : selected.add(item.id)); render(); }
     else if (action === 'batch-space') chooseSpace(currentItems().map((item) => item.id));
     else if (action === 'import') importSelection();
@@ -515,14 +595,22 @@ export function createDeviceOnboarding({ page, store, connections, getRooms, get
       stage = 'sources';
       providerId = null;
       account = null;
+      homeId = options.homeId || null;
       result = null;
       authorizationRequest = null;
       entryBack=options.onBack||onBack;
       directEntry=Boolean(options.providerId);
       clearDraft();
       stopExpiry();
-      setView('device-onboarding');
-      if(options.providerId==='int')selectProvider('int');else if(options.providerId){const existing=options.accountId?connections.getAccount(options.accountId):null;if(existing?.status==='connected'&&!options.reauthorize)loadDevices(existing);else startConnection(options.providerId,existing);}else topRender();
+      if (setView('device-onboarding') === false) { active = false; return; }
+      if (options.providerId === 'int') selectProvider('int');
+      else if (options.providerId) {
+        const sourceAccount = options.accountId ? connections.getAccount(options.accountId) : null;
+        const existing = sourceAccount?.providerId === options.providerId ? sourceAccount : null;
+        if (existing?.status === 'connected' && !options.reauthorize) loadDevices(existing, homeId);
+        else if (existing || options.reauthorize) startConnection(options.providerId, existing);
+        else selectProvider(options.providerId);
+      } else topRender();
       $('[data-ob-action="back"]')?.focus({ preventScroll: true });
     },
     onViewChange(nextView) {

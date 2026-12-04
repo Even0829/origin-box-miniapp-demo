@@ -464,6 +464,7 @@ export function createHomeServices({readOnlyEvents=false,container,listPage,sour
   refresh();
   return {
     refresh,open:showList,openDetail,focusCard,getService:findService,
+    getActiveDeviceServices:id=>services().filter(item=>item.kind!=='scenario'&&isActive(item)&&item.deviceIds.includes(id)),
     record(data={}){const id=data.experienceId??data.id;if(id&&data.controlChange&&!data.restoring){const previous=supplements.get(id)||{},changes=previous.restoreChanges||[];supplements.set(id,{...previous,restoreChanges:[...changes.filter(change=>change.deviceId!==data.controlChange.deviceId),data.controlChange]});restorations.reset(id);}if(id&&(data.deviceIds||data.evidence||data.reason||data.steps||data.kind||data.source||data.origin))supplements.set(id,{...supplements.get(id),...Object.fromEntries(Object.entries(data).filter(([,value])=>value!==undefined))});refresh();},
     upsert(data={}){const id=data.id??data.experienceId;if(id)supplements.set(id,{...supplements.get(id),...Object.fromEntries(Object.entries(data).filter(([,value])=>value!==undefined))});refresh();},
     onViewChange(next){eventAdjustment.detach();if(view==='home-services')listScroll=query('.hs-page-scroll').scrollTop;view=next;listPage.hidden=next!=='home-services';if(next==='home'||next==='home-services')refresh();}

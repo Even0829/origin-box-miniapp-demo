@@ -2,7 +2,7 @@ const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => 
 const NO_ROOM = '__no_room__';
 
 // 空间与设备位置共用首页空间及设备数据；位置编辑不会发起设备控制。
-export function createDeviceSettings({ page, store, getRooms, icon, setView, openSheet, toast, onBack, onAddRoom, onEditRoom, onDeleteRoom, onRecord, getConnection }) {
+export function createDeviceSettings({ page, store, getRooms, icon, setView, openSheet, toast, onBack, onAddRoom, onEditRoom, onDeleteRoom, onRecord, getConnection, canManage }) {
   const document = page.ownerDocument;
   const sheet = document.querySelector('#sheet');
   let activeTab = 'devices';
@@ -29,7 +29,11 @@ export function createDeviceSettings({ page, store, getRooms, icon, setView, ope
     (element || query('[data-settings-action="back"]')).focus({ preventScroll: true });
   }
 
-  function focusDevice(id) { if (page.hidden && editorFocusReturn) editorFocusReturn(); else restoreFocus({ kind: 'device', id }); }
+  function focusDevice(id) {
+    if (page.hidden && editorFocusReturn) editorFocusReturn(id);
+    else if (store.get(id)) restoreFocus({ kind: 'device', id });
+    else query('#ds-tab-devices').focus({ preventScroll: true });
+  }
 
   function renderDevices(devices) {
     const unassigned = devices.filter((device) => device.roomId === null).length;
@@ -73,14 +77,66 @@ export function createDeviceSettings({ page, store, getRooms, icon, setView, ope
   }
 
   function editDevice(id) {
+    if (!canManage()) return;
     const device = deviceOrNotify(id);
     if (!device) return;
-    openSheet('编辑设备', `<div class="ds-modal-device">${image(device)}<div><h3>${escapeHTML(device.name)}</h3><p>${escapeHTML(device.source)} · ${escapeHTML(device.roomName)}</p>${status(device)}</div></div><div class="ds-editor-actions"><button id="ds-rename-device">${icon('edit')}<span>修改名称</span>${icon('chevron')}</button><button id="ds-move-device">${icon('room')}<span>调整空间</span><small>${escapeHTML(device.roomName)}</small>${icon('chevron')}</button><button id="ds-connection-info">${icon('detail')}<span>接入信息</span>${icon('chevron')}</button></div><div class="dialog-actions"><button class="primary-button" id="ds-editor-done">完成</button></div>`, { restoreFocus: () => focusDevice(id) });
+    const clearRoomAction = device.roomId === null ? '' : '<button class="primary-button" id="ds-clear-room">移出当前空间</button>';
+    openSheet('编辑设备', `<div class="ds-modal-device">${image(device)}<div><h3>${escapeHTML(device.name)}</h3><p>${escapeHTML(device.source)} · ${escapeHTML(device.roomName)}</p>${status(device)}</div></div><div class="ds-editor-actions"><button id="ds-rename-device">${icon('edit')}<span>修改名称</span>${icon('chevron')}</button><button id="ds-move-device">${icon('room')}<span>调整空间</span><small>${escapeHTML(device.roomName)}</small>${icon('chevron')}</button><button id="ds-connection-info">${icon('detail')}<span>接入信息</span>${icon('chevron')}</button></div><div class="dialog-actions">${clearRoomAction}<button class="primary-button" id="ds-remove-family">移出家庭</button></div>`, { restoreFocus: () => focusDevice(id) });
     sheet.dataset.content = 'device-editor';
     modalQuery('#ds-rename-device').onclick = () => renameDevice(id);
     modalQuery('#ds-move-device').onclick = () => assignSingle(id);
     modalQuery('#ds-connection-info').onclick = () => showConnection(id);
-    modalQuery('#ds-editor-done').onclick = closeSheet;
+    const clearRoom = modalQuery('#ds-clear-room');
+    if (clearRoom) clearRoom.onclick = () => confirmClearRoom(device);
+    modalQuery('#ds-remove-family').onclick = () => confirmRemoveFromFamily(device);
+  }
+
+  function confirmClearRoom(device) {
+    const backToEditor = () => {
+      editDevice(device.id);
+      (modalQuery('#ds-clear-room') || modalQuery('#ds-move-device'))?.focus({ preventScroll: true });
+    };
+    openSheet('移出当前空间？', `<p class="sheet-description">将「${escapeHTML(device.name)}」移出「${escapeHTML(device.roomName)}」。设备仍保留在家庭，可在「未设置空间」查看。</p><div class="dialog-actions"><button class="secondary-button" id="ds-clear-room-cancel">取消</button><button class="primary-button" id="ds-clear-room-confirm">确认移出</button></div>`, { variant: 'float', onCancel: backToEditor, initialFocus: '#ds-clear-room-cancel' });
+    sheet.dataset.content = 'device-clear-room';
+    modalQuery('#ds-clear-room-cancel').onclick = backToEditor;
+    modalQuery('#ds-clear-room-confirm').onclick = () => {
+      if (!canManage()) return;
+      const current = deviceOrNotify(device.id);
+      if (!current) return;
+      if (current.roomId !== device.roomId) {
+        backToEditor();
+        toast('设备位置已更新，请重新查看');
+        return;
+      }
+      const result = saveDeviceRoom(current, null);
+      if (!result.ok) toast(result.message);
+    };
+  }
+
+  function confirmRemoveFromFamily(device) {
+    const backToEditor = () => {
+      editDevice(device.id);
+      modalQuery('#ds-remove-family')?.focus({ preventScroll: true });
+    };
+    openSheet('移出家庭？', `<p class="sheet-description">「${escapeHTML(device.name)}」将从家庭设备中移出。相关照料和提醒可能中断，已有记录会保留。</p><p class="form-error" id="ds-remove-family-error" role="alert" hidden></p><div class="dialog-actions"><button class="secondary-button" id="ds-remove-family-cancel">取消</button><button class="primary-button" id="ds-remove-family-confirm">确认移出家庭</button></div>`, { variant: 'float', onCancel: backToEditor, initialFocus: '#ds-remove-family-cancel' });
+    sheet.dataset.content = 'device-remove-family';
+    modalQuery('#ds-remove-family-cancel').onclick = backToEditor;
+    const confirm = modalQuery('#ds-remove-family-confirm');
+    confirm.onclick = () => {
+      if (!canManage()) return;
+      confirm.disabled = true;
+      const result = store.removeDevice(device.id);
+      if (!result.ok) {
+        const error = modalQuery('#ds-remove-family-error');
+        error.hidden = false;
+        error.textContent = result.message;
+        confirm.disabled = false;
+        return;
+      }
+      record('设备已移出家庭', `你将${result.deviceName}移出了家庭`);
+      closeSheet();
+      toast(result.message);
+    };
   }
 
   function showConnection(id) {
@@ -124,12 +180,27 @@ export function createDeviceSettings({ page, store, getRooms, icon, setView, ope
   function roomOptions(selected, name = 'ds-target-room') {
     const currentRooms = rooms();
     const devices = store.getDevices();
-    return [{ id: null, name: '未设置空间', detail: '清除所选设备的位置' }, ...currentRooms.map((room) => ({ id: room.id, name: room.name, detail: `${devices.filter((device) => device.roomId === room.id).length} 台设备`, color: room.color }))].map((room) => `<label class="ds-room-option"><input type="radio" name="${name}" value="${escapeHTML(room.id ?? NO_ROOM)}" ${selected === room.id ? 'checked' : ''}><span class="ds-room-option-icon">${icon(room.id === null ? 'reset' : 'room')}</span><span><strong>${escapeHTML(room.name)}</strong><small>${escapeHTML(room.detail)}</small></span><span class="ds-choice-mark" aria-hidden="true"></span></label>`).join('');
+    return [{ id: null, name: '未设置空间', detail: '移出当前空间，设备仍保留在家庭' }, ...currentRooms.map((room) => ({ id: room.id, name: room.name, detail: `${devices.filter((device) => device.roomId === room.id).length} 台设备`, color: room.color }))].map((room) => `<label class="ds-room-option"><input type="radio" name="${name}" value="${escapeHTML(room.id ?? NO_ROOM)}" ${selected === room.id ? 'checked' : ''}><span class="ds-room-option-icon">${icon(room.id === null ? 'reset' : 'room')}</span><span><strong>${escapeHTML(room.name)}</strong><small>${escapeHTML(room.detail)}</small></span><span class="ds-choice-mark" aria-hidden="true"></span></label>`).join('');
   }
 
   function selectedRoom(name = 'ds-target-room') {
     const input = modalQuery(`[name="${name}"]:checked`);
     return input ? input.value === NO_ROOM ? null : input.value : undefined;
+  }
+
+  function saveDeviceRoom(device, target) {
+    const result = store.assignDevices([device.id], target);
+    if (!result.ok) return result;
+    const changed = device.roomId !== target;
+    if (changed) {
+      record('设备位置已调整', target === null
+        ? `你将${device.name}移出${device.roomName}，设备仍保留在家庭`
+        : `你将${device.name}从${device.roomName}移至${roomName(target)}`);
+    }
+    editDevice(device.id);
+    modalQuery('#ds-move-device').focus({ preventScroll: true });
+    toast(!changed ? '位置未变更' : target === null ? '已移出空间，可在「未设置空间」查看' : result.message);
+    return result;
   }
 
   function assignSingle(id) {
@@ -146,11 +217,8 @@ export function createDeviceSettings({ page, store, getRooms, icon, setView, ope
       const fail = (message) => { modalQuery('#ds-assignment-error').textContent = message; };
       if (!current) { fail('设备已移除，请取消后重新选择'); return; }
       if (target === undefined) { fail('请选择设备的位置'); return; }
-      const result = store.assignDevices([id], target);
+      const result = saveDeviceRoom(current, target);
       if (!result.ok) { fail(result.message); return; }
-      if (current.roomId !== target) record('设备位置已调整', target === null ? `你清除了${current.name}的空间位置，设备仍可查看与手动控制` : `你将${current.name}从${current.roomName}移至${roomName(target)}`);
-      editDevice(id);
-      toast(current.roomId === target ? '位置未变更' : result.message);
     };
   }
 
@@ -205,7 +273,11 @@ export function createDeviceSettings({ page, store, getRooms, icon, setView, ope
     const button = event.target.closest('button');
     if (!button || !page.contains(button) || button.disabled) return;
     if (button.dataset.settingsTab) { chooseTab(button.dataset.settingsTab); return; }
-    if (button.dataset.settingsDevice) { editDevice(button.dataset.settingsDevice); return; }
+    if (button.dataset.settingsDevice) {
+      editorFocusReturn = null;
+      editDevice(button.dataset.settingsDevice);
+      return;
+    }
     if (button.dataset.settingsRoom || button.dataset.settingsEditRoom) { onEditRoom?.(button.dataset.settingsRoom || button.dataset.settingsEditRoom); return; }
     if (button.dataset.settingsDeleteRoom) { onDeleteRoom?.(button.dataset.settingsDeleteRoom); return; }
     if (button.dataset.settingsAction === 'back') { scrollByTab[activeTab] = query('.ds-content').scrollTop; onBack?.(); }
@@ -231,7 +303,10 @@ export function createDeviceSettings({ page, store, getRooms, icon, setView, ope
   return {
     open() { if (disposed) return; editorFocusReturn = null; setView('device-settings'); refresh(); query('.ds-content').scrollTop = scrollByTab[activeTab]; query('[data-settings-action="back"]').focus({ preventScroll: true }); },
     refresh,
-    editDevice(id, { restoreFocus = null } = {}) { editorFocusReturn = restoreFocus; editDevice(id); },
+    editDevice(id, { restoreFocus = null } = {}) {
+      editorFocusReturn = restoreFocus;
+      editDevice(id);
+    },
     onViewChange(nextView) { if (!page.hidden && nextView !== 'device-settings') scrollByTab[activeTab] = query('.ds-content').scrollTop; },
     destroy() { disposed = true; unsubscribe(); page.removeEventListener('click', handleClick); page.removeEventListener('keydown', handleTabKeys); },
   };

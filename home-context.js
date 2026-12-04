@@ -3,8 +3,9 @@ import {previewNow} from './preview-clock.js';
 import {createHomeScenarios} from './home-scenarios.js?v=guest-preview-20261119';
 const escapeHTML = (value = '') => String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
 const clock = (stamp) => new Date(stamp || previewNow()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const NOTICE_INTERVAL = 6000;
 
-export function createHomeContext({ readOnly = false, showAlerts = true, hasSpatialModel = true, seedInsights = true, container, getRooms = () => [], getPeople = () => [], getSpaceState = null, getMemories = () => [], onRemember, store, openSheet, toast, icon, onSpaceDetail, onDeviceDetail, onService, onRecord, onServiceDetail } = {}) {
+export function createHomeContext({ readOnly = false, showAlerts = true, hasSpatialModel = true, seedInsights = true, container, getRooms = () => [], getPeople = () => [], getSpaceState = null, getMemories = () => [], onRemember, store, openSheet, toast, icon, onSpaceDetail, onDeviceDetail, onService, onRecord, onServiceDetail, getDiscoveries = () => [], onOpenDiscovery } = {}) {
   if (!container || !store) throw new Error('首页空间概览缺少容器或设备状态');
   let selected = getRooms()[0]?.id || null;
   let scenarios = null;
@@ -16,11 +17,14 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
   let paused = false;
   let checking = false;
   let checkingIds = [];
+  let noticeItems = [], noticeKey = null, noticeSignature = '', noticeTimer = null;
+  let noticeHovered = false, noticeGesture = null, noticeManual = false, suppressNoticeClickUntil = 0;
+  let noticeListOrigin = null;
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const query = (selector) => container.querySelector(selector);
   const sheetQuery = (selector) => document.querySelector(`#sheet ${selector}`);
   const roomName = (id) => getRooms().find((room) => room.id === id)?.name || '未设置空间';
   const allDevices = () => store.getDevices();
-  const closeSheet = () => document.querySelector('#sheet')?.close();
   const sheetFrame = (kind) => { const dialog = document.querySelector('#sheet'); if (dialog) dialog.dataset.content = kind; return dialog; };
   const evidenceFor = (ids) => ids.map((id) => store.get(id)).filter(Boolean).map((device) => ({ title: device.name, source: `${roomName(device.roomId)} · ${device.source}`, detail: device.online ? device.statusText : '设备离线，暂时无法执行操作', at: device.updatedAt || previewNow(), deviceId: device.id }));
   const closePopup = (restoreFocus = false) => {
@@ -41,7 +45,13 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
     <button class="hc-current-mode" type="button" hidden aria-label="查看正在进行的照料"></button>
   </section>
   <section class="hc-modes" aria-label="小元的场景照料"></section>
-  ${showAlerts?'<button type="button" class="hc-alert" hidden><span class="hc-alert-icon"><img src="assets/home-alert.svg" alt=""></span><span class="hc-alert-copy"></span><span class="hc-alert-count" hidden></span><span class="hc-alert-chevron"><img src="assets/home-alert-chevron.svg" alt=""></span></button>':''}`;
+  <div class="hc-notice" role="group" aria-label="首页通知" hidden>
+    <button type="button" class="hc-notice-action" aria-haspopup="dialog"></button>
+    <span class="hc-notice-dots" aria-hidden="true" hidden></span>
+  </div>`;
+  const noticeBar = query('.hc-notice');
+  const noticeAction = query('.hc-notice-action');
+  const noticeDots = query('.hc-notice-dots');
 
   function restartCarousel() {
     clearTimeout(carouselTimer);
@@ -116,37 +126,127 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
     return '设备离线，暂时无法响应控制';
   }
 
-  function renderAlert() {
-    const alert = query('.hc-alert');
-    if (!alert) return;
-    const list = alerts();
-    const wasHidden = alert.hidden;
-    alert.hidden = list.length === 0;
-    if (list.length) {
-      alert.querySelector('.hc-alert-copy').innerHTML = `<strong>${escapeHTML(alertTitle(list[0]))}</strong><span>${escapeHTML(alertDescription(list[0]))}</span>`;
-      const count = alert.querySelector('.hc-alert-count');
-      count.hidden = list.length < 2;
-      count.textContent = list.length > 1 ? `另有${list.length - 1}项` : '';
-      alert.setAttribute('aria-label', `${alertTitle(list[0])}，${alertDescription(list[0])}${list.length > 1 ? `，另有${list.length - 1}项` : ''}，查看与处理`);
+  function noticeIcon(kind) {
+    return kind === 'alert' ? '<span class="hc-alert-icon"><img src="assets/home-alert.svg" alt=""></span>' : `<span class="hc-discovery-icon" aria-hidden="true">${icon?.('plus') || '+'}</span>`;
+  }
+
+  function paintNotice(direction = 0) {
+    const item = noticeItems.find(entry => entry.key === noticeKey);
+    const wasHidden = noticeBar.hidden;
+    noticeBar.hidden = !item;
+    noticeDots.hidden = noticeItems.length < 2;
+    if (item) {
+      const more = noticeItems.length - 1;
+      const arrow = '<span class="hc-alert-chevron"><img src="assets/home-alert-chevron.svg" alt=""></span>';
+      noticeAction.innerHTML = `${noticeIcon(item.kind)}<span class="hc-alert-copy"><strong>${escapeHTML(item.title)}</strong><span>${escapeHTML(item.detail)}</span></span>${more ? `<span class="hc-alert-count">另有${more}项</span>` : ''}${arrow}`;
+      noticeDots.innerHTML = noticeItems.map(entry => `<i${entry.key === noticeKey ? ' class="is-current"' : ''}></i>`).join('');
+      if (more) noticeAction.setAttribute('aria-description', '左右滑动或使用左右方向键切换，点击打开通知事项');
+      else noticeAction.removeAttribute('aria-description');
+      if (direction && !reduceMotion.matches) {
+        const copy = noticeAction.querySelector('.hc-alert-copy');
+        copy.animate([{opacity:0.45,transform:`translateX(${direction * 10}px)`},{opacity:1,transform:'translateX(0)'}], {duration:200,easing:'ease-out'});
+      }
     }
-    if (wasHidden !== alert.hidden) container.dispatchEvent(new CustomEvent('homecontext:heightchange', { bubbles: true, detail: { hasAlert: list.length > 0 } }));
+    if (noticeBar.hidden && noticeBar.contains(document.activeElement)) query('.hc-space-select').focus({ preventScroll: true });
+    if (visible && wasHidden !== noticeBar.hidden) container.dispatchEvent(new CustomEvent('homecontext:heightchange', { bubbles: true }));
   }
 
-  function openAlerts() {
-    if (!showAlerts) return;
-    const list = alerts();
-    if (!list.length) { toast?.('当前没有待处理的设备连接问题'); return; }
+  function restartNotices() {
+    clearTimeout(noticeTimer);
+    if (disposed || !visible || paused || document.hidden || reduceMotion.matches || noticeItems.length < 2
+      || noticeHovered || noticeGesture || noticeManual || noticeBar.contains(document.activeElement)) return;
+    noticeTimer = setTimeout(() => shiftNotice(1), NOTICE_INTERVAL);
+  }
+
+  function shiftNotice(direction, manual = false) {
+    if (noticeItems.length < 2) return;
+    if (manual) noticeManual = true;
+    const index = noticeItems.findIndex(item => item.key === noticeKey);
+    noticeKey = noticeItems[(index + direction + noticeItems.length) % noticeItems.length].key;
+    paintNotice(direction);
+    restartNotices();
+  }
+
+  function refreshNotices() {
+    if (disposed) return;
+    const issues = showAlerts ? alerts() : [];
+    const groups = getDiscoveries();
+    const items = groups.map(group => ({
+      key: `${group.accountId}/${group.homeId}`, kind: 'discovery', group,
+      title: `${group.providerName === 'Smart Life' ? 'Smart Life ' : group.providerName}发现 ${group.count} 台新设备`,
+      detail: `${group.accountName} · ${group.homeName}`,
+    }));
+    items.unshift(...issues.map(device => ({
+      key: `alert/${device.id}`, kind:'alert', deviceId:device.id, deviceName:device.name,
+      title:alertTitle(device), detail:alertDescription(device),
+    })));
+    const signature = JSON.stringify(items);
+    if (signature === noticeSignature) return;
+    const hadAlert = noticeItems[0]?.kind === 'alert';
+    noticeSignature = signature;
+    noticeItems = items;
+    if (!items.some(item => item.key === noticeKey) || (items[0]?.kind === 'alert' && !hadAlert && !noticeBar.contains(document.activeElement))) noticeKey = items[0]?.key || null;
+    paintNotice();
+    restartNotices();
+    if (visible && document.querySelector('#sheet[open][data-content=home-notices]')) {
+      openNoticeList(document.activeElement?.dataset.hcNoticeItem, noticeListOrigin);
+    }
+  }
+
+  function focusNotice(key) {
+    if (!noticeItems.some(item => item.key === key)) return false;
+    noticeKey = key;
+    paintNotice();
+    noticeAction.focus({ preventScroll: true });
+    restartNotices();
+    return true;
+  }
+
+  function openNoticeList(preferredKey = null, originKey = noticeKey) {
     closePopup();
-    openSheet(list.length > 1 ? '需要留意的变化' : alertTitle(list[0]), `<p class="sheet-description">连接中断时保留最后一次信息，不将旧读数当作当前状态</p><div class="hc-alert-list">${list.map((device) => `<article class="hc-alert-item"><div class="hc-alert-item-heading"><strong>${escapeHTML(alertTitle(device))}</strong><span>待处理</span></div><p>${escapeHTML(alertDescription(device))}</p><dl><div><dt>信息来源</dt><dd>${escapeHTML(device.name)} · ${escapeHTML(device.source)}</dd></div><div><dt>最后反馈</dt><dd>${device.updatedAt ? clock(device.updatedAt) : '暂无反馈时间'}</dd></div><div><dt>当前影响</dt><dd>${device.inputCapabilities?.length ? '相关信息待更新，不据此继续判断或执行' : '本设备暂时无法控制，其他设备照常运行'}</dd></div></dl><button class="hc-locate-device" type="button" data-hc-device="${escapeHTML(device.id)}">查看设备${icon?.('chevron') || ' ›'}</button></article>`).join('')}</div><button class="primary-button" id="hc-check-connection" ${checking ? 'disabled' : ''}>${checking ? '正在检查连接…' : list.length > 1 ? '检查设备连接' : '检查连接'}</button>`, { restoreFocus: () => query('.hc-alert')?.focus({ preventScroll: true }) });
-    sheetFrame('home-alert');
-    document.querySelectorAll('#sheet [data-hc-device]').forEach((button) => { button.onclick = () => { closeSheet(); onDeviceDetail?.(button.dataset.hcDevice); }; });
-    const checkButton = sheetQuery('#hc-check-connection');
-    if (checkButton) checkButton.onclick = () => checkConnections(list);
+    noticeListOrigin = originKey;
+    const scroll = document.querySelector('#sheet[open][data-content=home-notices]') ? sheetQuery('#sheet-body').scrollTop : 0;
+    const items = noticeItems.map(item => `<button class="hc-notice-item" data-hc-notice-item="${escapeHTML(item.key)}"><span class="hc-notice-item-icon" data-kind="${item.kind}">${noticeIcon(item.kind)}</span><span><strong>${escapeHTML(item.title)}</strong><small>${escapeHTML(item.deviceName || item.detail)}</small></span>${icon?.('chevron') || ' ›'}</button>`).join('');
+    const bulk = noticeItems.filter(item => item.kind === 'alert').length > 1
+      ? `<div class="dialog-actions"><button class="secondary-button" id="hc-check-connection" ${checking ? 'disabled' : ''}>${checking ? '正在检查连接…' : '检查设备连接'}</button></div>`
+      : '';
+    openSheet('通知事项', `${items ? `<div class="hc-notice-list">${items}</div>` : '<p class="sheet-description">暂无待处理事项</p>'}${bulk}`, {
+      restoreFocus: () => { if (!focusNotice(originKey) && !focusNotice(noticeKey)) query('.hc-space-select').focus({ preventScroll: true }); },
+    });
+    sheetFrame('home-notices');
+    sheetQuery('#sheet-body').scrollTop = scroll;
+    for (const button of document.querySelectorAll('#sheet [data-hc-notice-item]')) {
+      const key = button.dataset.hcNoticeItem;
+      if (key === preferredKey) button.focus({ preventScroll: true });
+      button.onclick = () => {
+        const item = noticeItems.find(entry => entry.key === key);
+        const returnTo = () => openNoticeList(key, originKey);
+        if (item?.kind === 'alert') openAlertDetail(item.deviceId, returnTo);
+        else if (item?.group) onOpenDiscovery?.(item.group, returnTo);
+        else returnTo();
+      };
+    }
+    const checkAll = sheetQuery('#hc-check-connection');
+    if (checkAll) checkAll.onclick = () => checkConnections(alerts(), () => openNoticeList(null, originKey));
   }
 
-  function checkConnections(list) {
+  function openAlertDetail(id, returnTo) {
+    const device = alerts().find(item => item.id === id);
+    if (!device) { returnTo(); return; }
+    const detail = `<article class="hc-alert-item"><p>${escapeHTML(alertDescription(device))}</p><dl><div><dt>信息来源</dt><dd>${escapeHTML(device.name)} · ${escapeHTML(device.source)}</dd></div><div><dt>最后反馈</dt><dd>${device.updatedAt ? clock(device.updatedAt) : '暂无反馈时间'}</dd></div><div><dt>当前影响</dt><dd>${device.inputCapabilities?.length ? '相关信息待更新，不据此继续判断或执行' : '本设备暂时无法控制，其他设备照常运行'}</dd></div></dl><button class="hc-locate-device" type="button" id="hc-detail-device">查看设备${icon?.('chevron') || ' ›'}</button></article>`;
+    openSheet(alertTitle(device), `<p class="sheet-description">连接中断时保留最后一次信息</p>${detail}<div class="dialog-actions"><button class="secondary-button" id="hc-back-notices">返回通知</button><button class="primary-button" id="hc-check-connection" ${checking ? 'disabled' : ''}>${checking ? '正在检查连接…' : '检查连接'}</button></div>`, { onCancel:returnTo });
+    sheetFrame('home-alert').dataset.alertDevice = id;
+    sheetQuery('#hc-detail-device').onclick = () => onDeviceDetail?.(id, { onReturn:returnTo });
+    sheetQuery('#hc-back-notices').onclick = returnTo;
+    sheetQuery('#hc-check-connection').onclick = () => checkConnections([device], returnTo);
+  }
+
+  function checkConnections(list, returnTo) {
     if (checking || disposed) return;
     checking = true;
+    const dialog = document.querySelector('#sheet');
+    const surface = dialog.dataset.content;
+    const deviceId = dialog.dataset.alertDevice;
     checkingIds = list.map((device) => device.id);
     const button = sheetQuery('#hc-check-connection');
     if (button) { button.disabled = true; button.textContent = '正在检查连接…'; }
@@ -169,10 +269,10 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
       onService?.(record);
       onRecord?.({ ...record, state: 'past' });
       const activeSheet = document.querySelector('#sheet');
-      if (visible && activeSheet?.open && activeSheet.dataset.content === 'home-alert') {
-        openSheet('连接已恢复', `<div class="hc-recovered"><span class="hc-recovered-mark" aria-hidden="true">✓</span><p>${escapeHTML(record.title)}</p><span>空间状态已恢复更新，连接提醒已收起</span></div><p class="hc-mode-retain">此前未完成的安排不会自动重试，你可以从原服务卡继续</p><button class="primary-button" id="hc-recovered-done">完成</button>`, { restoreFocus: () => query('.hc-space-select')?.focus({ preventScroll: true }) });
+      if (visible && activeSheet?.open && activeSheet.dataset.content === surface && (surface !== 'home-alert' || activeSheet.dataset.alertDevice === deviceId)) {
+        openSheet('连接已恢复', `<div class="hc-recovered"><span class="hc-recovered-mark" aria-hidden="true">✓</span><p>${escapeHTML(record.title)}</p><span>空间状态已恢复更新，连接提醒已收起</span></div><p class="hc-mode-retain">此前未完成的安排不会自动重试，你可以从原服务卡继续</p><button class="primary-button" id="hc-recovered-done">完成</button>`, { onCancel:returnTo });
         sheetFrame('home-alert');
-        sheetQuery('#hc-recovered-done').onclick = closeSheet;
+        sheetQuery('#hc-recovered-done').onclick = returnTo;
       } else toast?.(record.title);
     }, 700);
   }
@@ -182,19 +282,32 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
     renderFamilyOverview();
     renderSpace();
     scenarios?.refresh();
-    renderAlert();
+    refreshNotices();
   }
 
   function setPaused(value) {
     paused = Boolean(value);
     restartCarousel();
+    restartNotices();
   }
 
   function onViewChange(view) {
+    const wasVisible = visible;
     visible = !view || view === 'home';
     closePopup();
-    if (visible) refresh();
+    if (!visible) {
+      noticeHovered = false;
+      noticeGesture = null;
+    } else {
+      refresh();
+      if (!wasVisible) {
+        noticeManual = false;
+        noticeKey = noticeItems[0]?.key || null;
+        paintNotice();
+      }
+    }
     restartCarousel();
+    restartNotices();
   }
 
   const onContainerClick = (event) => {
@@ -209,10 +322,15 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
       selected = button.dataset.selectSpace;
       closePopup(true);
     } else if (button.matches('.hc-room-status')) onSpaceDetail?.(selected);
-    else if (button.matches('.hc-alert')) openAlerts();
+    else if (button === noticeAction && (!event.detail || performance.now() >= suppressNoticeClickUntil)) openNoticeList();
   };
   const onOutsidePointer = (event) => { if (popupOpen && !event.target.closest('.hc-space-picker')) closePopup(); };
   const onKeydown = (event) => {
+    if (noticeItems.length > 1 && noticeBar.contains(event.target) && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      event.preventDefault();
+      shiftNotice(event.key === 'ArrowLeft' ? -1 : 1, true);
+      return;
+    }
     if (!popupOpen) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopup(true); }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -222,7 +340,32 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
       options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus();
     }
   };
-  const onVisibility = () => restartCarousel();
+  const onVisibility = () => { restartCarousel(); restartNotices(); };
+  const noticeEvents = new AbortController();
+  const noticeListener = { signal: noticeEvents.signal };
+  noticeBar.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'mouse') { noticeHovered = true; restartNotices(); }
+  }, noticeListener);
+  noticeBar.addEventListener('pointerleave', () => { noticeHovered = false; restartNotices(); }, noticeListener);
+  noticeBar.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    noticeGesture = { id:event.pointerId, x:event.clientX, y:event.clientY };
+    restartNotices();
+  }, noticeListener);
+  const finishNoticePress = event => {
+    if (noticeGesture?.id !== event.pointerId) return;
+    const dx = event.clientX - noticeGesture.x, dy = event.clientY - noticeGesture.y;
+    noticeGesture = null;
+    const horizontalSwipe = Math.abs(dx) >= 30 && Math.abs(dx) > Math.abs(dy) * 1.25;
+    if (event.type === 'pointerup' && Math.max(Math.abs(dx), Math.abs(dy)) >= 30) suppressNoticeClickUntil = performance.now() + 350;
+    if (event.type === 'pointerup' && noticeItems.length > 1 && horizontalSwipe) shiftNotice(dx < 0 ? 1 : -1, true);
+    else restartNotices();
+  };
+  document.addEventListener('pointerup', finishNoticePress, noticeListener);
+  document.addEventListener('pointercancel', finishNoticePress, noticeListener);
+  noticeBar.addEventListener('focusin', restartNotices, noticeListener);
+  noticeBar.addEventListener('focusout', () => queueMicrotask(restartNotices), noticeListener);
+  reduceMotion.addEventListener('change', restartNotices, noticeListener);
   container.addEventListener('click', onContainerClick);
   container.addEventListener('keydown', onKeydown);
   document.addEventListener('pointerdown', onOutsidePointer);
@@ -235,10 +378,12 @@ export function createHomeContext({ readOnly = false, showAlerts = true, hasSpat
   refresh();
   restartCarousel();
 
-  return { refresh, onViewChange, setPaused, openScenario: id => scenarios.open(id), openAlerts, destroy() {
+  return { refresh, refreshNotices, onViewChange, setPaused, openScenario: id => scenarios.open(id), openAlerts:openNoticeList, destroy() {
     disposed = true;
     clearTimeout(carouselTimer);
     clearTimeout(recoveryTimer);
+    clearTimeout(noticeTimer);
+    noticeEvents.abort();
     unsubscribe();
     scenarios.destroy();
     container.removeEventListener('click', onContainerClick);

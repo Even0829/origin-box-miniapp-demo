@@ -2,11 +2,13 @@ import { formatDeviceReading } from './device-readings.js?v=source-data-20261019
 
 const escapeHTML=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const readingTimeFormat=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'});
+const UNASSIGNED_FILTER='unassigned';
 
 /** Device browsing and capability presentation share the family's device store. */
 export function createDevicesPage({hasSpatialModel=true,page,store,getRooms,getFamilyName,setView,openSheet,toast,icon,onSettings,onAddDevice,onFamilyName,onMenu,onDeviceDetail}){
   const $=selector=>page.querySelector(selector),sheet=()=>document.querySelector('#sheet');
   const rooms=()=>getRooms(),devices=()=>store.getDevices(),roomName=id=>rooms().find(room=>room.id===id)?.name??'未设置空间';
+  const filterTabs=()=>[{id:'all',name:'全部'},...rooms(),{id:UNASSIGNED_FILTER,name:'未设置空间'}];
   let filter='all',heroRoomId=rooms()[0]?.id,heroElapsed=0,lastTick=performance.now(),wasPaused=true,returnScroll=0;
   let destroyed=false,transitionVersion=0,transitionTimer=null,previewStarted=false,interactionUntil=0,contextRoomId=null,contextMode=null,heroVisible=true,popupOpen=false,pickerSignature='';
   const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -68,8 +70,8 @@ export function createDevicesPage({hasSpatialModel=true,page,store,getRooms,getF
   }
 
   function renderFilters(){
-    if(filter!=='all'&&!rooms().some(room=>room.id===filter))filter='all';
-    const list=[{id:'all',name:'全部'},...rooms()];
+    const list=filterTabs();
+    if(!list.some(tab=>tab.id===filter))filter='all';
     const scrollLeft=$('#device-filters').scrollLeft;
     $('#device-filters').innerHTML=list.map(room=>`<button role="tab" id="device-filter-${escapeHTML(room.id)}" data-filter="${escapeHTML(room.id)}" aria-controls="device-grid" aria-selected="${room.id===filter}" tabindex="${room.id===filter?0:-1}">${escapeHTML(room.name)}</button>`).join('');
     $('#device-filters').scrollLeft=scrollLeft;
@@ -107,10 +109,18 @@ export function createDevicesPage({hasSpatialModel=true,page,store,getRooms,getF
   }
 
   function renderCards(){
-    const list=devices().filter(device=>filter==='all'||device.roomId===filter),grid=$('#device-grid');
+    const unassigned=filter===UNASSIGNED_FILTER;
+    const roomId=unassigned?null:filter;
+    const list=devices().filter(device=>filter==='all'||device.roomId===roomId),grid=$('#device-grid');
     const scroll=$('#devices-scroll'),previousScroll=page.hidden?null:scroll.scrollTop;
     const focused=document.activeElement,focusId=focused?.dataset?.devicePower,detailId=focused?.dataset?.deviceDetail;
-    grid.innerHTML=list.length?list.map(cardMarkup).join(''):`<div class="device-empty"><h2>${filter==='all'?'还没有接入设备':'这个空间还没有设备'}</h2><p>${filter==='all'?'接入设备后，小元可结合空间信息提供服务':'可在设置中调整设备的位置'}</p><button class="primary-button" data-empty-action="${filter==='all'?'add':'settings'}">${filter==='all'?'新增设备':'设置设备位置'}</button></div>`;
+    if(list.length){
+      grid.innerHTML=list.map(cardMarkup).join('');
+    }else if(unassigned){
+      grid.innerHTML='<div class="device-empty"><h2>暂无未设置空间的设备</h2></div>';
+    }else{
+      grid.innerHTML=`<div class="device-empty"><h2>${filter==='all'?'还没有接入设备':'这个空间还没有设备'}</h2><p>${filter==='all'?'接入设备后，小元可结合空间信息提供服务':'可在设置中调整设备的位置'}</p><button class="primary-button" data-empty-action="${filter==='all'?'add':'settings'}">${filter==='all'?'新增设备':'设置设备位置'}</button></div>`;
+    }
     if(previousScroll!==null)scroll.scrollTop=previousScroll;
     if(focusId){const power=grid.querySelector(`[data-device-power="${CSS.escape(focusId)}"]`);(power?.disabled?grid.querySelector(`[data-device-detail="${CSS.escape(focusId)}"]`):power)?.focus({preventScroll:true});}
     else if(detailId)grid.querySelector(`[data-device-detail="${CSS.escape(detailId)}"]`)?.focus({preventScroll:true});
@@ -246,7 +256,7 @@ export function createDevicesPage({hasSpatialModel=true,page,store,getRooms,getF
   $('#device-input-summary').onclick=()=>openSpaceContext('input');$('#device-response-summary').onclick=()=>openSpaceContext('response');
   const filterKeys=event=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-    const list=['all',...rooms().map(room=>room.id)],index=list.indexOf(filter);
+    const list=filterTabs().map(tab=>tab.id),index=list.indexOf(filter);
     const next=event.key==='Home'?0:event.key==='End'?list.length-1:(index+(event.key==='ArrowRight'?1:-1)+list.length)%list.length;
     event.preventDefault();chooseFilter(list[next],{focus:true});
   };

@@ -1,4 +1,4 @@
-import {esc,arrow,backIcon,memberForm,readMemberForm,memberFormError,bindRoleForm,installAccountKeyboard,memberRow,facts} from './account-ui.js?v=simple-invites-20261113';
+import {esc,arrow,backIcon,memberForm,readMemberForm,memberFormError,bindRoleForm,installAccountKeyboard,memberRow,facts} from './account-ui.js?v=member-default-avatar-20261120';
 export function createAccountCenter({store,page,detailPage,setView,openSheet,toast,legacy,getRooms=()=>[],getDevices=()=>[],onMountRecognition,onClearRecognition=()=>{},onFamilyName,onSpaces,onEnter}){
  const app=page.closest('.app'),sheet=app.querySelector('#sheet');
  let section='',selected=null,invitation=null,inviteReturn=null,dirty=false,baseFields=null,draftProfile=null,draftRecognition=null;

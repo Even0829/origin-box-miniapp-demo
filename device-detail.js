@@ -275,7 +275,7 @@ export function createDeviceDetail({ page, store, connections, getRooms, setView
     if (disposed || !deviceId) return;
     if (draggingKey) { renderQueued = true; return; }
     const device = store.get(deviceId);
-    if (!device) { if (visible) { toast('设备已移除'); back(); } return; }
+    if (!device) { if (visible && !(sheet?.open && sheet.dataset.content === 'device-remove-family')) { toast('设备已移除'); back(); } return; }
     const account = deviceAccount(device);
     const controls = currentControls(device), execution = executionFor(device), history = historyEntries();
     const signature = JSON.stringify({ device, controls, execution, history, trendKey, accountName: account?.name, accountStatus: account?.status });
